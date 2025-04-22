@@ -5,17 +5,11 @@ import (
 	"github.com/spf13/cobra"
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/internal/logx"
-	"os"
-	"path"
 )
 
 var (
 	// Used for flags.
-	flagDestinationBucket string
-	flagStartDate         string
-	flagEndDate           string
-	flagHomeDir           string
-	flagForce             bool
+	flagConfig string
 
 	rootCmd = &cobra.Command{
 		Use:   "cheetah",
@@ -32,15 +26,10 @@ func Execute() error {
 func init() {
 	cobra.OnInitialize(initConfig)
 
-	rootCmd.PersistentFlags().StringVarP(&flagHomeDir, "home-dir", "d", "", "home directory")
-	rootCmd.PersistentFlags().BoolVarP(&flagForce, "force", "", false, "force overwrite")
-
-	uploadCmd.PersistentFlags().StringVarP(&flagDestinationBucket, "bucket", "", "", "remote bucket name")
-	uploadCmd.PersistentFlags().StringVarP(&flagStartDate, "start-date", "s", "", "start date")
-	uploadCmd.PersistentFlags().StringVarP(&flagEndDate, "end-date", "e", "", "end date")
+	rootCmd.PersistentFlags().StringVarP(&flagConfig, "config", "d", "", "config file path")
 
 	// make flags mandatory
-	//_ = rootCmd.MarkPersistentFlagRequired("node-id")
+	_ = rootCmd.MarkPersistentFlagRequired("config")
 	//_ = rootCmd.MarkPersistentFlagRequired("host-id")
 	//_ = rootCmd.MarkPersistentFlagRequired("start-date")
 	//_ = rootCmd.MarkPersistentFlagRequired("end-date")
@@ -50,13 +39,7 @@ func init() {
 
 func initConfig() {
 	var err error
-	if flagHomeDir == "" {
-		flagHomeDir, err = os.UserHomeDir()
-		cobra.CheckErr(err)
-		flagHomeDir += "/.cheetah"
-	}
-
-	err = config.Initialize(path.Join(flagHomeDir))
+	err = config.Initialize(flagConfig)
 	if err != nil {
 		fmt.Println("failed to initialize config")
 		cobra.CheckErr(err)

@@ -35,7 +35,7 @@ func runUpload() {
 	defer cancelFunc()
 
 	// Initialize configuration
-	if err := config.Initialize(flagHomeDir); err != nil {
+	if err := config.Initialize(flagConfig); err != nil {
 		logx.As().Fatal("Failed to initialize config", zap.Error(err))
 		return
 	}

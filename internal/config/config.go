@@ -82,9 +82,7 @@ type LocalDirConfig struct {
 
 func Initialize(path string) error {
 	viper.Reset()
-	viper.SetConfigName("cheetah")
-	viper.SetConfigType("yaml")
-	viper.AddConfigPath(path)
+	viper.SetConfigFile(path)
 	viper.SetEnvPrefix("cheetah")
 	viper.AutomaticEnv()
 
