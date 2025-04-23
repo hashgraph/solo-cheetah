@@ -54,7 +54,7 @@ func runUpload(ctx context.Context) {
 		}
 
 		// Prepare processors
-		processors, err := prepareProcessors(pipeline.Name, pipeline.Processor)
+		processors, err := prepareProcessors(pipeline)
 		if err != nil {
 			logx.As().Error().Err(err).Msg("Failed to prepare processors")
 			return
@@ -94,14 +94,14 @@ func runUpload(ctx context.Context) {
 	time.Sleep(1 * time.Second)
 }
 
-func prepareProcessors(pipelineName string, c *config.ProcessorConfig) ([]core.Processor, error) {
+func prepareProcessors(pc *config.PipelineConfig) ([]core.Processor, error) {
 	// initialize processors
 	var processors []core.Processor
-	for i := 0; i < c.MaxProcessors; i++ {
+	for i := 0; i < pc.Processor.MaxProcessors; i++ {
 		var storages []core.Storage
 
-		if c.Storage.LocalDir.Enabled {
-			localDir, err := storage.NewLocalDir(fmt.Sprintf("dir-%d-%s", i, pipelineName), *c.Storage.LocalDir, *c.Retry)
+		if pc.Processor.Storage.LocalDir.Enabled {
+			localDir, err := storage.NewLocalDir(fmt.Sprintf("dir-%d-%s", i, pc.Name), *pc.Processor.Storage.LocalDir, *pc.Processor.Retry)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create LocalDir storage: %w", err)
 			}
@@ -109,8 +109,8 @@ func prepareProcessors(pipelineName string, c *config.ProcessorConfig) ([]core.P
 			storages = append(storages, localDir)
 		}
 
-		if c.Storage.RemoteHost.Enabled {
-			remoteHost, err := storage.NewRemoteHost(fmt.Sprintf("host-%d-%s", i, pipelineName), *c.Storage.RemoteHost, *c.Retry)
+		if pc.Processor.Storage.RemoteHost.Enabled {
+			remoteHost, err := storage.NewRemoteHost(fmt.Sprintf("host-%d-%s", i, pc.Name), *pc.Processor.Storage.RemoteHost, *pc.Processor.Retry)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create RemoteHost storage: %w", err)
 			}
@@ -118,8 +118,8 @@ func prepareProcessors(pipelineName string, c *config.ProcessorConfig) ([]core.P
 			storages = append(storages, remoteHost)
 		}
 
-		if c.Storage.S3.Enabled {
-			s3, err := storage.NewS3(fmt.Sprintf("s3-%d-%s", i, pipelineName), *c.Storage.S3, *c.Retry)
+		if pc.Processor.Storage.S3.Enabled {
+			s3, err := storage.NewS3(fmt.Sprintf("s3-%d-%s", i, pc.Name), *pc.Processor.Storage.S3, *pc.Processor.Retry)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create S3 storage: %w", err)
 			}
@@ -127,8 +127,8 @@ func prepareProcessors(pipelineName string, c *config.ProcessorConfig) ([]core.P
 			storages = append(storages, s3)
 		}
 
-		if c.Storage.GCS.Enabled {
-			gcs, err := storage.NewGCS(fmt.Sprintf("gcs-%d-%s", i, pipelineName), *c.Storage.GCS, *c.Retry)
+		if pc.Processor.Storage.GCS.Enabled {
+			gcs, err := storage.NewGCS(fmt.Sprintf("gcs-%d-%s", i, pc.Name), *pc.Processor.Storage.GCS, *pc.Processor.Retry)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create GCS storage: %w", err)
 			}
@@ -136,7 +136,7 @@ func prepareProcessors(pipelineName string, c *config.ProcessorConfig) ([]core.P
 			storages = append(storages, gcs)
 		}
 
-		p, err := core.NewProcessor(fmt.Sprintf("processor-%d-%s", i, pipelineName), storages)
+		p, err := core.NewProcessor(fmt.Sprintf("processor-%d-%s", i, pc.Name), storages)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create processor: %w", err)
 		}

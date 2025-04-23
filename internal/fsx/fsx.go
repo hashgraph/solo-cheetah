@@ -49,6 +49,7 @@ func Copy(src string, dst string, perm os.FileMode) error {
 
 	return nil
 }
+
 func Move(src string, dst string, perm os.FileMode) error {
 	err := Copy(src, dst, perm)
 	if err != nil {

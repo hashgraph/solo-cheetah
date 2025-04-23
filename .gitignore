@@ -466,5 +466,5 @@ secring.*
 ### Ignore Generated resources
 .task
 vendor
-data/hgcapp
-data/backup
+test_data/hgcapp
+test_data/backup

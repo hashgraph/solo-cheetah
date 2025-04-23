@@ -1,7 +1,7 @@
 log:
   fileLogging: true
   level: Info
-  directory: data/.cheetah/logs
+  directory: test_data/.cheetah/logs
   fileName: cheetah.log
   maxSize: 1
   maxBackups: 10
@@ -9,7 +9,7 @@ log:
 pipelines:
   - name: record-stream-uploader
     scanner:
-      path: ./data/hgcapp/recordStreams
+      path: ./test_data/hgcapp/recordStreams
       pattern: ".rcd_sig"
       recursive: true
       interval: 100ms
@@ -38,7 +38,7 @@ pipelines:
           secretKey: GCS_SECRET_KEY # use this env variable
         localDir: # not needed, but can be used to store the file locally if needed
           enabled: true
-          path: data/backup/recordStreams
+          path: test_data/backup/recordStreams
           mode: 0755
         remoteHost: # not needed, but can be used to store the file remotely if needed
           enabled: true
@@ -49,7 +49,7 @@ pipelines:
           password: REMOTE_HOST_PASSWORD # use this env variable
   - name: events-stream-uploader
     scanner:
-      path: ./data/hgcapp/eventsStreams
+      path: ./test_data/hgcapp/eventsStreams
       pattern: ".evts_sig"
       recursive: true
       interval: 100ms
@@ -78,7 +78,7 @@ pipelines:
           secretKey: GCS_SECRET_KEY # use this env variable
         localDir: # not needed, but can be used to store the file locally if needed
           enabled: true
-          path: data/backup/eventsStreams
+          path: test_data/backup/eventsStreams
           mode: 0755
         remoteHost: # not needed, but can be used to store the file remotely if needed
           enabled: true
