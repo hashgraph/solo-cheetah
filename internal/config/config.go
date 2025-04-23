@@ -6,7 +6,11 @@ import (
 )
 
 var config = Config{
-	Log:       &LoggingConfig{},
+	Log: &LoggingConfig{
+		Level:          "Info",
+		ConsoleLogging: true,
+		FileLogging:    false,
+	},
 	Pipelines: []*PipelineConfig{},
 }
 
@@ -16,10 +20,25 @@ type Config struct {
 }
 
 type LoggingConfig struct {
-	Level    string
-	Path     string
-	FileName string
-	MaxSize  string
+	// Level is the log level to use
+	Level string
+	// Enable console logging
+	ConsoleLogging bool
+	// FileLoggingEnabled makes the framework log to a file
+	// the fields below can be skipped if this value is false!
+	FileLogging bool
+	// Directory to log to when file logging is enabled
+	Directory string
+	// Filename is the name of the logfile which will be placed inside the directory
+	Filename string
+	// MaxSize the max size in MB of the logfile before it's rolled
+	MaxSize int
+	// MaxBackups the max number of rolled files to keep
+	MaxBackups int
+	// MaxAge the max age in days to keep a logfile
+	MaxAge int
+	// Compress makes the log framework compress the rolled files
+	Compress bool
 }
 
 type PipelineConfig struct {

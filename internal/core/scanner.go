@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"go.uber.org/zap"
 	"golang.hedera.com/solo-cheetah/internal/logx"
 	"os"
 	"path/filepath"
@@ -52,10 +51,18 @@ func (s *scanner) Scan(ctx context.Context, path string, ech chan<- error) <-cha
 		err := filepath.Walk(path, func(path string, info os.FileInfo, err error) error {
 			if err != nil {
 				if os.IsNotExist(err) {
-					logx.As().Named(logx.Scanner).Warn("File seems to have been deleted during scan, ignoring error...", zap.String("path", path))
+					logx.As().Warn().
+						Str("path", path).
+						Str("scanner", s.Info()).
+						Msg("File seems to have been deleted during scan, ignoring error...")
 					return nil
 				}
-				logx.As().Named(logx.Scanner).Error("Error in scanner", zap.String("scanner", s.Info()), zap.String("path", path), zap.Error(err))
+
+				logx.As().Err(err).
+					Str("path", path).
+					Str("scanner", s.Info()).
+					Msg("Error in scanner")
+
 				return err
 			}
 
@@ -63,16 +70,19 @@ func (s *scanner) Scan(ctx context.Context, path string, ech chan<- error) <-cha
 				return nil // ignore non-regular files and non-matching extensions
 			}
 
-			logx.As().Named(logx.Scanner).Debug("Candidate file found",
-				zap.String("path", path),
-				zap.String("ext", filepath.Ext(path)),
-				zap.String("pattern", s.pattern),
-				zap.String("scanner", s.Info()),
-			)
+			logx.As().Debug().
+				Str("path", path).
+				Str("scanner", s.Info()).
+				Str("ext", filepath.Ext(path)).
+				Str("pattern", s.pattern).
+				Msg("Candidate file found")
 
 			select {
 			case items <- ScannerResult{Path: path, Info: info}:
-				logx.As().Named(logx.Scanner).Info("Candidate file added to queue", zap.String("path", path), zap.String("scanner", s.Info()))
+				logx.As().Info().
+					Str("path", path).
+					Str("scanner", s.Info()).
+					Msg("Candidate file added to queue")
 			case <-ctx.Done():
 				return nil
 			}
@@ -81,7 +91,10 @@ func (s *scanner) Scan(ctx context.Context, path string, ech chan<- error) <-cha
 		})
 
 		if err != nil {
-			logx.As().Named(logx.Scanner).Error("Error in scanner", zap.String("path", path), zap.String("scanner", s.Info()), zap.Error(err))
+			logx.As().Err(err).
+				Str("path", path).
+				Str("scanner", s.Info()).
+				Msg("Error in scanner")
 			select {
 			case ech <- err:
 			case <-ctx.Done():

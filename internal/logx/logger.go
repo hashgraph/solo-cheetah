@@ -1,96 +1,71 @@
 package logx
 
 import (
-	"fmt"
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/pkgerrors"
 	"golang.hedera.com/solo-cheetah/internal/config"
+	"gopkg.in/natefinch/lumberjack.v2"
+	"io"
 	"os"
-	"strings"
+	"path"
 	"time"
 )
-import "go.uber.org/zap"
-import "go.uber.org/zap/zapcore"
 
-var logger *zap.Logger
+var logger zerolog.Logger
 var startTime time.Time
 var pid = os.Getpid()
-
-const (
-	Upload    string = "upload"
-	Scanner   string = "scanner"
-	Processor string = "processor"
-	Storage   string = "storage"
-)
 
 func Initialize() error {
 	return InitializeWithOptions(config.Get().Log)
 }
 
+func newRollingFile(cfg *config.LoggingConfig) (io.Writer, error) {
+	return &lumberjack.Logger{
+		Filename:   path.Join(cfg.Directory, cfg.Filename),
+		MaxBackups: cfg.MaxBackups, // files
+		MaxSize:    cfg.MaxSize,    // megabytes
+		MaxAge:     cfg.MaxAge,     // days
+		Compress:   cfg.Compress,
+	}, nil
+}
+
 func InitializeWithOptions(cfg *config.LoggingConfig) error {
-	fileEncoder := zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig())
-	consoleEncoder := zapcore.NewConsoleEncoder(consoleEncoderConfig())
-
-	if _, err := os.Stat(cfg.Path); os.IsNotExist(err) {
-		err = os.Mkdir(cfg.Path, 0755)
-		if err != nil {
-			return err
-		}
-	}
-
-	f, err := os.OpenFile(cfg.Path+"/"+cfg.FileName, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0666)
+	l, err := zerolog.ParseLevel(cfg.Level)
 	if err != nil {
 		return err
 	}
+	zerolog.SetGlobalLevel(l)
+	zerolog.ErrorStackMarshaler = pkgerrors.MarshalStack
 
-	level := asLevel(cfg)
-	core := zapcore.NewTee(
-		zapcore.NewCore(consoleEncoder, zapcore.AddSync(os.Stdout), level),
-		zapcore.NewCore(fileEncoder, zapcore.AddSync(f), level),
-	)
+	console := zerolog.ConsoleWriter{
+		Out:        os.Stdout,
+		TimeFormat: time.RFC3339,
+	}
 
-	logger = zap.New(core).With(zap.Int("pid", pid))
-	zap.ReplaceGlobals(logger)
+	var writers []io.Writer
+	if cfg.FileLogging {
+		logFile, err := newRollingFile(cfg)
+		if err != nil {
+			return err
+		}
+
+		fileWriter := zerolog.New(logFile).With().Timestamp().Logger()
+		writers = append(writers, console, fileWriter)
+	} else {
+		writers = append(writers, console)
+	}
+
+	mw := zerolog.MultiLevelWriter(writers...)
+	logger = zerolog.New(mw).With().
+		Timestamp().
+		Int("pid", pid).
+		Logger()
 
 	return nil
 }
 
-func Fallback() {
-	FallbackWithOptions(config.Get().Log)
-}
-
-func FallbackWithOptions(cfg *config.LoggingConfig) {
-	consoleEncoder := zapcore.NewConsoleEncoder(consoleEncoderConfig())
-	core := zapcore.NewCore(consoleEncoder, zapcore.AddSync(os.Stdout), asLevel(cfg))
-	logger = zap.New(core).With(zap.Int("pid", pid))
-	zap.ReplaceGlobals(logger)
-}
-
-func As() *zap.Logger {
-	return logger
-}
-
-func consoleEncoderConfig() zapcore.EncoderConfig {
-	pe := zap.NewProductionEncoderConfig()
-
-	pe.EncodeTime = func(t time.Time, enc zapcore.PrimitiveArrayEncoder) {
-		zapcore.ISO8601TimeEncoder(t.UTC(), enc)
-	}
-
-	pe.EncodeName = func(loggerName string, enc zapcore.PrimitiveArrayEncoder) {
-		enc.AppendString(fmt.Sprintf("%-10s", strings.ToUpper(loggerName)))
-	}
-
-	pe.EncodeLevel = zapcore.CapitalLevelEncoder
-
-	return pe
-}
-
-func asLevel(cfg *config.LoggingConfig) zap.AtomicLevel {
-	level, err := zap.ParseAtomicLevel(cfg.Level)
-	if err != nil {
-		level = zap.NewAtomicLevelAt(zapcore.InfoLevel)
-	}
-
-	return level
+func As() *zerolog.Logger {
+	return &logger
 }
 
 func StartTimer() {
@@ -103,8 +78,4 @@ func ExecutionTime() string {
 
 func GetPid() int {
 	return pid
-}
-
-func Flush() {
-	_ = logger.Sync()
 }

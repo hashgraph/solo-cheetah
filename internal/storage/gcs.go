@@ -3,7 +3,6 @@ package storage
 import (
 	"context"
 	"fmt"
-	"go.uber.org/zap"
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/internal/core"
 	"golang.hedera.com/solo-cheetah/internal/logx"
@@ -25,10 +24,11 @@ func (g *gcsHandler) Info() string {
 }
 
 func (g *gcsHandler) Put(ctx context.Context, item core.ScannerResult, stored chan<- core.StorageResult) {
-	logx.As().Named(logx.Storage).Debug("Uploading file",
-		zap.String("path", item.Path),
-		zap.String("type", g.Type()),
-		zap.String("uploader", g.Info()))
+	logx.As().Debug().
+		Str("path", item.Path).
+		Str("storage_type", g.Type()).
+		Str("handler", g.Info()).
+		Msg("Uploading file to GCS bucket")
 
 	// Simulate upload delay
 	time.Sleep(50 * time.Millisecond)
@@ -38,6 +38,11 @@ func (g *gcsHandler) Put(ctx context.Context, item core.ScannerResult, stored ch
 
 	select {
 	case stored <- result:
+		logx.As().Debug().
+			Str("path", item.Path).
+			Str("storage_type", g.Type()).
+			Str("handler", g.Info()).
+			Msg("Uploaded file to GCS bucket")
 	case <-ctx.Done():
 		return
 	}

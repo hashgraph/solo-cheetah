@@ -88,8 +88,6 @@ tasks:
   run:cheetah:
     deps:
       - "build"
-    env:
-      STA_DOWNLOAD_SKIP: "false"
     cmds:
       - "build/cheetah-{{OS}}-{{ARCH}}{{exeExt}} {{.CLI_ARGS}}"
 
@@ -97,8 +95,7 @@ tasks:
     deps:
       - "build"
     env:
-      STA_LOG_LEVEL: "Debug"
-      STA_DOWNLOAD_SKIP: "true"
+      CHEETAH_LOG_LEVEL: "Debug"
     cmds:
       - "build/cheetah-{{OS}}-{{ARCH}}{{exeExt}} {{.CLI_ARGS}}"
 

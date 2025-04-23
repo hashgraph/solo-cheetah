@@ -3,7 +3,6 @@ package storage
 import (
 	"context"
 	"fmt"
-	"go.uber.org/zap"
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/internal/core"
 	"golang.hedera.com/solo-cheetah/internal/logx"
@@ -25,10 +24,11 @@ func (r *remoteHostHandler) Info() string {
 }
 
 func (r *remoteHostHandler) Put(ctx context.Context, item core.ScannerResult, stored chan<- core.StorageResult) {
-	logx.As().Named(logx.Storage).Debug("Uploading file",
-		zap.String("path", item.Path),
-		zap.String("type", r.Type()),
-		zap.String("uploader", r.Info()))
+	logx.As().Debug().
+		Str("path", item.Path).
+		Str("storage_type", r.Type()).
+		Str("handler", r.Info()).
+		Msg("Uploading file to remote host")
 
 	// Simulate upload delay
 	time.Sleep(50 * time.Millisecond)
@@ -38,6 +38,11 @@ func (r *remoteHostHandler) Put(ctx context.Context, item core.ScannerResult, st
 
 	select {
 	case stored <- result:
+		logx.As().Debug().
+			Str("path", item.Path).
+			Str("storage_type", r.Type()).
+			Str("handler", r.Info()).
+			Msg("Uploaded file to remote host")
 	case <-ctx.Done():
 		return
 	}

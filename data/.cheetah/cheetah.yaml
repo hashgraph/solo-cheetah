@@ -1,8 +1,11 @@
 log:
+  fileLogging: true
   level: Info
-  path: data/.cheetah/logs
+  directory: data/.cheetah/logs
   fileName: cheetah.log
-  maxSize: 10MB
+  maxSize: 1
+  maxBackups: 10
+  maxAge: 30
 pipelines:
   - name: record-stream-uploader
     scanner:

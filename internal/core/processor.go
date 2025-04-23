@@ -3,7 +3,6 @@ package core
 import (
 	"context"
 	"fmt"
-	"go.uber.org/zap"
 	"golang.hedera.com/solo-cheetah/internal/fsx"
 	"golang.hedera.com/solo-cheetah/internal/logx"
 	"os"
@@ -36,7 +35,7 @@ func (p *processor) Info() string {
 // Notes:
 //   - The function terminates processing if the context is canceled.
 func (p *processor) Process(ctx context.Context, items <-chan ScannerResult, ech chan<- error) {
-	logx.As().Named(logx.Processor).Debug("Processor starting", zap.String("processor", p.Info()))
+	logx.As().Debug().Msg("Processor starting")
 
 	// setup process pipeline
 	stored := p.upload(ctx, items)
@@ -77,13 +76,15 @@ func (p *processor) Process(ctx context.Context, items <-chan ScannerResult, ech
 //   - The returned channel is closed after all files have been processed or the context is cancelled.
 //   - fail fast if any storage operation failed
 func (p *processor) upload(ctx context.Context, items <-chan ScannerResult) <-chan ProcessorResult {
+	logx.As().Debug().Msg("Processor starting")
+
 	processed := make(chan ProcessorResult)
 	go func() {
 		defer close(processed)
 		for item := range items {
 			select {
 			case <-ctx.Done():
-				logx.As().Named(logx.Processor).Warn("Processor context cancelled, stopping uploading files", zap.String("processor", p.Info()))
+				logx.As().Warn().Msg("Processor context cancelled, stopping uploading files")
 			default:
 				if !fsx.PathExists(item.Path) {
 					continue
@@ -96,7 +97,7 @@ func (p *processor) upload(ctx context.Context, items <-chan ScannerResult) <-ch
 					Result: make(map[string]*StorageResult),
 				}
 
-				logx.As().Named(logx.Processor).Info("Processing file", zap.String("processor", p.Info()), zap.String("path", item.Path))
+				logx.As().Info().Str("path", item.Path).Msg("Processing file")
 
 				// parallel upload
 				var wg sync.WaitGroup
@@ -121,21 +122,20 @@ func (p *processor) upload(ctx context.Context, items <-chan ScannerResult) <-ch
 							pr.Error = fmt.Errorf("%s: %s", resp.Error, resp.Src) // set the first error
 						}
 
-						logx.As().Named(logx.Processor).Error("Error in storage response", zap.String("processor", p.Info()),
-							zap.String("path", item.Path),
-							zap.String("remote", resp.Dest),
-							zap.String("type", resp.Type),
-							zap.String("uploader", resp.Uploader),
-							zap.Error(resp.Error),
-						)
+						logx.As().Error().Err(resp.Error).
+							Str("path", item.Path).
+							Str("remote", resp.Dest).
+							Str("type", resp.Type).
+							Str("uploader", resp.Uploader).
+							Msg("Error in storage response")
 
 					} else {
-						logx.As().Named(logx.Processor).Info("Received storage response", zap.String("processor", p.Info()),
-							zap.String("path", item.Path),
-							zap.String("remote", resp.Dest),
-							zap.String("type", resp.Type),
-							zap.String("uploader", resp.Uploader),
-						)
+						logx.As().Info().
+							Str("path", item.Path).
+							Str("remote", resp.Dest).
+							Str("type", resp.Type).
+							Str("uploader", resp.Uploader).
+							Msg("Received storage response")
 					}
 
 					pr.Result[resp.Type] = &resp
@@ -150,9 +150,10 @@ func (p *processor) upload(ctx context.Context, items <-chan ScannerResult) <-ch
 
 				// fail fast if any storage operation failed
 				if pr.Error != nil {
-					logx.As().Named(logx.Processor).Warn("Failed to store item in all storages; stopping file upload...",
-						zap.String("processor", p.Info()),
-						zap.String("path", item.Path))
+					logx.As().Warn().
+						Str("processor", p.Info()).
+						Str("path", item.Path).
+						Msg("Failed to store item in all storages; stopping file upload...")
 				}
 			}
 		}
@@ -187,7 +188,10 @@ func (p *processor) remove(ctx context.Context, stored <-chan ProcessorResult) <
 		for resp := range stored {
 			select {
 			case <-ctx.Done():
-				logx.As().Named(logx.Processor).Warn("Processor context cancelled, stopping file removal", zap.String("processor", p.Info()))
+				logx.As().Warn().
+					Str("path", resp.Path).
+					Str("processor", p.Info()).
+					Msg("Processor context cancelled, stopping file removal")
 				return
 			default:
 				if resp.Error != nil {
@@ -206,15 +210,18 @@ func (p *processor) remove(ctx context.Context, stored <-chan ProcessorResult) <
 					}
 				}
 
-				logx.As().Named(logx.Processor).Info("Uploaded file to remote storage, removing local copy",
-					zap.String("processor", p.Info()),
-					zap.String("path", resp.Path),
-					zap.Strings("remote_paths", remotePaths),
-				)
+				logx.As().Info().
+					Str("path", resp.Path).
+					Str("processor", p.Info()).
+					Str("remote_paths", fmt.Sprintf("%v", remotePaths)).
+					Msg("Uploaded file to remote storage, removing local copy")
 
 				err := os.Remove(resp.Path)
 				if err != nil {
-					logx.As().Named(logx.Processor).Error("Failed to remove file", zap.String("path", resp.Path), zap.Error(err))
+					logx.As().
+						Err(err).
+						Str("path", resp.Path).
+						Msg("Failed to remove file")
 					select {
 					case sch <- err:
 					case <-ctx.Done():

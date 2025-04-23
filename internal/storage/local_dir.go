@@ -2,7 +2,6 @@ package storage
 
 import (
 	"context"
-	"go.uber.org/zap"
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/internal/core"
 	"golang.hedera.com/solo-cheetah/internal/fsx"
@@ -26,17 +25,19 @@ func (d *localDirectoryHandler) Info() string {
 }
 
 func (d *localDirectoryHandler) Put(ctx context.Context, item core.ScannerResult, stored chan<- core.StorageResult) {
-	logx.As().Named(logx.Storage).Debug("Copying file to a local directory",
-		zap.String("path", item.Path),
-		zap.String("type", d.Type()),
-		zap.String("uploader", d.Info()))
+	dest := filepath.Join(d.config.Path, filepath.Base(item.Path))
+	logx.As().Debug().
+		Str("path", item.Path).
+		Str("dest", dest).
+		Str("storage_type", d.Type()).
+		Str("handler", d.Info()).
+		Msg("Copying file to destination directory")
 
 	var err error
 	if !fsx.PathExists(d.config.Path) {
 		err = os.MkdirAll(d.config.Path, d.config.Mode)
 	}
 
-	dest := filepath.Join(d.config.Path, filepath.Base(item.Path))
 	if err == nil {
 		err = fsx.Copy(item.Path, dest, d.config.Mode)
 	}
@@ -51,6 +52,12 @@ func (d *localDirectoryHandler) Put(ctx context.Context, item core.ScannerResult
 
 	select {
 	case stored <- result:
+		logx.As().Debug().
+			Str("path", item.Path).
+			Str("dest", dest).
+			Str("storage_type", d.Type()).
+			Str("handler", d.Info()).
+			Msg("Copied file to destination directory")
 	case <-ctx.Done():
 		return
 	}

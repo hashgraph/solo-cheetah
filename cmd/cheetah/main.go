@@ -7,6 +7,7 @@ import (
 )
 
 func main() {
+
 	err := commands.Execute()
 	if err != nil {
 		fmt.Println(err)

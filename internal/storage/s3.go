@@ -3,7 +3,6 @@ package storage
 import (
 	"context"
 	"fmt"
-	"go.uber.org/zap"
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/internal/core"
 	"golang.hedera.com/solo-cheetah/internal/logx"
@@ -25,10 +24,11 @@ func (s *s3Handler) Type() string {
 }
 
 func (s *s3Handler) Put(ctx context.Context, item core.ScannerResult, stored chan<- core.StorageResult) {
-	logx.As().Named(logx.Storage).Debug("Uploading file to S3",
-		zap.String("path", item.Path),
-		zap.String("type", s.Type()),
-		zap.String("uploader", s.Info()))
+	logx.As().Debug().
+		Str("path", item.Path).
+		Str("storage_type", s.Type()).
+		Str("handler", s.Info()).
+		Msg("Uploading file to S3 bucket")
 
 	// Simulate upload delay
 	time.Sleep(50 * time.Millisecond)
@@ -39,6 +39,11 @@ func (s *s3Handler) Put(ctx context.Context, item core.ScannerResult, stored cha
 
 	select {
 	case stored <- result:
+		logx.As().Debug().
+			Str("path", item.Path).
+			Str("storage_type", s.Type()).
+			Str("handler", s.Info()).
+			Msg("Uploaded file to S3 bucket")
 	case <-ctx.Done():
 		return
 	}

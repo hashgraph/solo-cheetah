@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"github.com/spf13/cobra"
-	"go.uber.org/zap"
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/internal/core"
 	"golang.hedera.com/solo-cheetah/internal/logx"
@@ -22,21 +21,26 @@ var uploadCmd = &cobra.Command{
 	Long:  "Upload files to a remote storage",
 	Run: func(cmd *cobra.Command, args []string) {
 		if err := cmd.ParseFlags(args); err != nil {
-			logx.As().Named(logx.Upload).Error("Failed to parse flags", zap.Error(err))
+			logx.As().Error().Err(err).Msg("Failed to parse flags")
 			os.Exit(1)
 		}
 
-		runUpload()
+		if cmd.Context() == nil {
+			logx.As().Error().Msg("Context is nil")
+			os.Exit(1)
+		}
+
+		runUpload(cmd.Context())
 	},
 }
 
-func runUpload() {
-	ctx, cancelFunc := context.WithCancel(context.Background())
+func runUpload(ctx context.Context) {
+	ctx, cancelFunc := context.WithCancel(ctx)
 	defer cancelFunc()
 
 	// Initialize configuration
 	if err := config.Initialize(flagConfig); err != nil {
-		logx.As().Fatal("Failed to initialize config", zap.Error(err))
+		logx.As().Fatal().Err(err).Msg("Failed to initialize config")
 		return
 	}
 
@@ -45,14 +49,14 @@ func runUpload() {
 		// Create scanner
 		scanner, err := core.NewScanner(fmt.Sprintf("scanner-%s", pipeline.Name), pipeline.Scanner.Path, pipeline.Scanner.Pattern)
 		if err != nil {
-			logx.As().Error("Failed to create scanner", zap.Error(err))
+			logx.As().Error().Err(err).Msg("Failed to create scanner")
 			return
 		}
 
 		// Prepare processors
 		processors, err := prepareProcessors(pipeline.Name, pipeline.Processor)
 		if err != nil {
-			logx.As().Error("Failed to prepare processors", zap.Error(err))
+			logx.As().Error().Err(err).Msg("Failed to prepare processors")
 			return
 		}
 
@@ -61,9 +65,9 @@ func runUpload() {
 		go func(p *config.PipelineConfig, s core.Scanner, ps []core.Processor) {
 			defer wg.Done()
 			err = startPipeline(ctx, p, s, ps)
-			logx.As().Named(logx.Upload).Warn("Pipeline stopped", zap.String("name", p.Name))
+			logx.As().Warn().Str("pipeline", p.Name).Msg("Pipeline stopped")
 			if err != nil {
-				logx.As().Named(logx.Upload).Error("Stopping all pipelines because of error ", zap.Error(err), zap.String("pipeline", p.Name))
+				logx.As().Error().Stack().Err(err).Msg("Stopping all pipelines because of error ")
 				cancelFunc() // cancel all pipelines if one fails
 			}
 		}(pipeline, scanner, processors)
@@ -73,9 +77,7 @@ func runUpload() {
 	// we run in separate goroutine to avoid blocking the main thread that waits for OS signals to terminate
 	go func() {
 		wg.Wait()
-		logx.As().Named(logx.Upload).Info("All pipelines are stopped")
-		logx.As().Named(logx.Upload).Info("Flushing logs and exiting...")
-		logx.Flush()
+		logx.As().Info().Msg("All pipelines are stopped")
 	}()
 
 	// Handle OS signals for graceful shutdown
@@ -84,12 +86,11 @@ func runUpload() {
 
 	select {
 	case <-sigCh:
-		logx.As().Named(logx.Upload).Info("Received exit signal, stopping pipelines...")
+		logx.As().Info().Msg("Received exit signal, stopping pipelines...")
 		cancelFunc()
 	case <-ctx.Done():
 	}
 
-	logx.Flush()
 	time.Sleep(1 * time.Second)
 }
 
@@ -152,7 +153,9 @@ func startPipeline(ctx context.Context, c *config.PipelineConfig, scanner core.S
 		return fmt.Errorf("error parsing watch interval: %w", err)
 	}
 
-	logx.As().Named(logx.Upload).Info("Pipeline started", zap.String("name", c.Name), zap.String("interval", c.Scanner.Interval))
+	logx.As().Info().
+		Str("pipeline", c.Name).
+		Msg("Pipeline started")
 
 	for {
 		ech := make(chan error, 1) // Shared error channel for the pipeline, it is closed after all processors are done
@@ -171,15 +174,25 @@ func startPipeline(ctx context.Context, c *config.PipelineConfig, scanner core.S
 				go func(p core.Processor) {
 					defer pwg.Done() // Ensure the wait group is done when the processor finishes
 					p.Process(ctx, items, ech)
-					logx.As().Named(logx.Upload).Debug("Processor completed", zap.String("processor", processor.Info()))
+					logx.As().Debug().
+						Str("pipeline", c.Name).
+						Str("processor", processor.Info()).
+						Msg("Processor completed")
 				}(processor)
 			}
 
 			// Wait for all processors to finish
 			go func() {
-				logx.As().Named(logx.Upload).Debug("Waiting for processors to finish...", zap.String("pipeline", c.Name))
+				logx.As().Debug().
+					Str("pipeline", c.Name).
+					Msg("Waiting for processors to finish...")
+
 				pwg.Wait() // Wait for all processors to complete
-				logx.As().Named(logx.Upload).Debug("All processors finished", zap.String("pipeline", c.Name))
+
+				logx.As().Debug().
+					Str("pipeline", c.Name).
+					Msg("All processors finished")
+
 				close(ech) // Close the error channel after all processors are done
 			}()
 
@@ -187,7 +200,9 @@ func startPipeline(ctx context.Context, c *config.PipelineConfig, scanner core.S
 			for err := range ech {
 				if err != nil {
 					errorFound = true
-					logx.As().Named(logx.Upload).Error("Error occurred in pipeline", zap.Error(err), zap.String("pipeline", c.Name))
+					logx.As().Error().
+						Str("pipeline", c.Name).
+						Err(err).Msg("Error occurred in pipeline")
 				}
 			}
 
@@ -196,8 +211,9 @@ func startPipeline(ctx context.Context, c *config.PipelineConfig, scanner core.S
 			}
 
 			// delay
-			logx.As().Named(logx.Upload).Debug("Sleeping before next scan...", zap.String("pipeline", c.Name), zap.Duration("interval", delay))
-			logx.Flush() // Ensure all logs are flushed before sleeping
+			logx.As().Debug().
+				Str("pipeline", c.Name).
+				Dur("interval", delay).Msg("Sleeping before next scan...")
 			time.Sleep(delay)
 		}
 	}
