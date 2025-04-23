@@ -59,6 +59,8 @@ type ProcessorConfig struct {
 	MaxProcessors int
 	Retry         *RetryConfig
 	Storage       *StorageConfig
+	// file extensions to be processed other than the marker file
+	FileExtensions []string
 }
 
 type RetryConfig struct {
@@ -82,6 +84,7 @@ type BucketConfig struct {
 	Endpoint  string
 	AccessKey string
 	SecretKey string
+	UseSSL    bool
 }
 
 type RemoteHostConfig struct {

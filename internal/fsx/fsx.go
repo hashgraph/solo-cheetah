@@ -1,10 +1,15 @@
 package fsx
 
 import (
+	"crypto/md5"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"os"
+	"path"
+	"strings"
 )
 
 func PathExists(filePath string) bool {
@@ -20,22 +25,14 @@ func Copy(src string, dst string, perm os.FileMode) error {
 	if err != nil {
 		return fmt.Errorf("couldn't open source file: %w", err)
 	}
-	defer func() {
-		if cerr := inputFile.Close(); cerr != nil {
-			fmt.Printf("warning: failed to close source file: %v\n", cerr)
-		}
-	}()
+	defer CloseFile(inputFile)
 
 	// Open the destination file
 	outputFile, err := os.OpenFile(dst, os.O_RDWR|os.O_CREATE|os.O_TRUNC, perm)
 	if err != nil {
 		return fmt.Errorf("couldn't open destination file: %w", err)
 	}
-	defer func() {
-		if cerr := outputFile.Close(); cerr != nil {
-			fmt.Printf("warning: failed to close destination file: %v\n", cerr)
-		}
-	}()
+	defer CloseFile(outputFile)
 
 	// Copy the contents from the source to the destination
 	if _, err = io.Copy(outputFile, inputFile); err != nil {
@@ -62,4 +59,64 @@ func Move(src string, dst string, perm os.FileMode) error {
 	}
 
 	return nil
+}
+
+func SplitFilePath(filePath string) (dir, fileNameWithoutExt, ext string) {
+	dir, file := path.Split(filePath)
+	ext = path.Ext(file)
+	fileNameWithoutExt = strings.TrimSuffix(file, ext)
+	return dir, fileNameWithoutExt, ext
+}
+
+func CombineFilePath(dir string, fileName string, ext string) string {
+	return path.Join(dir, fmt.Sprintf("%s%s", fileName, ext))
+}
+
+func CloseFile(file *os.File) {
+	if file == nil {
+		return
+	}
+
+	if err := file.Close(); err != nil {
+		fmt.Printf("warning: failed to close file: %v\n", err)
+	}
+}
+
+func RemoveFile(file string) {
+	if err := os.Remove(file); err != nil {
+		fmt.Printf("warning: failed to remove file: %v\n", err)
+	}
+}
+func FileMD5(filePath string) (string, error) {
+	file, err := os.Open(filePath)
+	if err != nil {
+		return "", err
+	}
+
+	defer CloseFile(file)
+
+	hash := md5.New()
+	_, err = io.Copy(hash, file)
+	if err != nil {
+		return "", err
+	}
+
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+func FileSha256(filePath string) (string, error) {
+	file, err := os.Open(filePath)
+	if err != nil {
+		return "", err
+	}
+
+	defer CloseFile(file)
+
+	hash := sha256.New()
+	_, err = io.Copy(hash, file)
+	if err != nil {
+		return "", err
+	}
+
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }

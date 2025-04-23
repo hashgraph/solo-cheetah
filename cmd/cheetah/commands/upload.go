@@ -119,7 +119,7 @@ func prepareProcessors(pc *config.PipelineConfig) ([]core.Processor, error) {
 		}
 
 		if pc.Processor.Storage.S3.Enabled {
-			s3, err := storage.NewS3(fmt.Sprintf("s3-%d-%s", i, pc.Name), *pc.Processor.Storage.S3, *pc.Processor.Retry)
+			s3, err := storage.NewS3(fmt.Sprintf("s3-%d-%s", i, pc.Name), *pc.Processor.Storage.S3, *pc.Processor.Retry, pc.Processor.FileExtensions)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create S3 storage: %w", err)
 			}
@@ -136,7 +136,7 @@ func prepareProcessors(pc *config.PipelineConfig) ([]core.Processor, error) {
 			storages = append(storages, gcs)
 		}
 
-		p, err := core.NewProcessor(fmt.Sprintf("processor-%d-%s", i, pc.Name), storages)
+		p, err := core.NewProcessor(fmt.Sprintf("processor-%d-%s", i, pc.Name), storages, pc.Processor.FileExtensions)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create processor: %w", err)
 		}

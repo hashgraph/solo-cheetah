@@ -33,8 +33,8 @@ func (g *gcsHandler) Put(ctx context.Context, item core.ScannerResult, stored ch
 	// Simulate upload delay
 	time.Sleep(50 * time.Millisecond)
 
-	dest := fmt.Sprintf("gcs://%s/%s/%s", g.bucketConfig.Prefix, g.bucketConfig.Bucket, item.Path)
-	result := core.StorageResult{Src: item.Path, Dest: dest, Uploader: g.Info(), Type: g.Type()}
+	dest := []string{fmt.Sprintf("gcs://%s/%s/%s", g.bucketConfig.Prefix, g.bucketConfig.Bucket, item.Path)}
+	result := core.StorageResult{Src: item.Path, Dest: dest, Handler: g.Info(), Type: g.Type()}
 
 	select {
 	case stored <- result:

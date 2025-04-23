@@ -43,11 +43,11 @@ func (d *localDirectoryHandler) Put(ctx context.Context, item core.ScannerResult
 	}
 
 	result := core.StorageResult{
-		Error:    err,
-		Src:      item.Path,
-		Dest:     dest,
-		Uploader: d.Info(),
-		Type:     d.Type(),
+		Error:   err,
+		Src:     item.Path,
+		Dest:    []string{dest},
+		Handler: d.Info(),
+		Type:    d.Type(),
 	}
 
 	select {

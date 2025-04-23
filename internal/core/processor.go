@@ -10,8 +10,9 @@ import (
 )
 
 type processor struct {
-	id       string
-	storages []Storage
+	id             string
+	storages       []Storage
+	fileExtensions []string
 }
 
 func (p *processor) Info() string {
@@ -97,7 +98,7 @@ func (p *processor) upload(ctx context.Context, items <-chan ScannerResult) <-ch
 					Result: make(map[string]*StorageResult),
 				}
 
-				logx.As().Info().Str("path", item.Path).Msg("Processing file")
+				logx.As().Info().Str("marker", item.Path).Msg("Processing marker file")
 
 				// parallel upload
 				var wg sync.WaitGroup
@@ -123,18 +124,16 @@ func (p *processor) upload(ctx context.Context, items <-chan ScannerResult) <-ch
 						}
 
 						logx.As().Error().Err(resp.Error).
-							Str("path", item.Path).
-							Str("remote", resp.Dest).
+							Str("marker", item.Path).
 							Str("type", resp.Type).
-							Str("uploader", resp.Uploader).
+							Str("uploader", resp.Handler).
 							Msg("Error in storage response")
 
 					} else {
 						logx.As().Info().
-							Str("path", item.Path).
-							Str("remote", resp.Dest).
+							Str("marker", item.Path).
 							Str("type", resp.Type).
-							Str("uploader", resp.Uploader).
+							Str("uploader", resp.Handler).
 							Msg("Received storage response")
 					}
 
@@ -152,7 +151,7 @@ func (p *processor) upload(ctx context.Context, items <-chan ScannerResult) <-ch
 				if pr.Error != nil {
 					logx.As().Warn().
 						Str("processor", p.Info()).
-						Str("path", item.Path).
+						Str("marker", item.Path).
 						Msg("Failed to store item in all storages; stopping file upload...")
 				}
 			}
@@ -189,7 +188,7 @@ func (p *processor) remove(ctx context.Context, stored <-chan ProcessorResult) <
 			select {
 			case <-ctx.Done():
 				logx.As().Warn().
-					Str("path", resp.Path).
+					Str("marker", resp.Path).
 					Str("processor", p.Info()).
 					Msg("Processor context cancelled, stopping file removal")
 				return
@@ -205,27 +204,39 @@ func (p *processor) remove(ctx context.Context, stored <-chan ProcessorResult) <
 
 				var remotePaths []string
 				for _, result := range resp.Result {
-					if result.Error == nil {
-						remotePaths = append(remotePaths, result.Dest)
+					for _, dest := range result.Dest {
+						if result.Error == nil {
+							remotePaths = append(remotePaths, dest)
+						}
 					}
 				}
 
 				logx.As().Info().
-					Str("path", resp.Path).
+					Str("marker", resp.Path).
 					Str("processor", p.Info()).
 					Str("remote_paths", fmt.Sprintf("%v", remotePaths)).
-					Msg("Uploaded file to remote storage, removing local copy")
+					Msg("Uploaded file to remote storage, removing local copies")
 
-				err := os.Remove(resp.Path)
-				if err != nil {
-					logx.As().
-						Err(err).
-						Str("path", resp.Path).
-						Msg("Failed to remove file")
-					select {
-					case sch <- err:
-					case <-ctx.Done():
-						return
+				var removalCandidates []string
+				dir, fileName, _ := fsx.SplitFilePath(resp.Path)
+				for _, ext := range p.fileExtensions {
+					removalCandidates = append(removalCandidates, fsx.CombineFilePath(dir, fileName, ext))
+				}
+
+				for _, pathToRemove := range removalCandidates {
+					if fsx.PathExists(pathToRemove) {
+						err := os.Remove(pathToRemove)
+						if err != nil {
+							logx.As().
+								Err(err).
+								Str("path", pathToRemove).
+								Msg("Failed to remove file")
+							select {
+							case sch <- err:
+							case <-ctx.Done():
+								return
+							}
+						}
 					}
 				}
 			}
@@ -234,9 +245,10 @@ func (p *processor) remove(ctx context.Context, stored <-chan ProcessorResult) <
 	return sch
 }
 
-func NewProcessor(id string, storages []Storage) (Processor, error) {
+func NewProcessor(id string, storages []Storage, fileExtensions []string) (Processor, error) {
 	return &processor{
-		id:       id,
-		storages: storages,
+		id:             id,
+		storages:       storages,
+		fileExtensions: fileExtensions,
 	}, nil
 }

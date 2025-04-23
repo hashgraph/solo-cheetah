@@ -5,10 +5,11 @@
 
 # Directory to store files
 TARGET_DIR=$1
-EXT=${2:-rcd_sig}
-TOTAL=${3:-10}
-DELAY=${4:-0.1}
-BATCHES=${5:-10}
+MARKER_EXT=${2:-rcd_sig}
+FILE_EXT=${3:-rcd}
+TOTAL=${4:-10}
+DELAY=${5:-0.1}
+BATCHES=${6:-10}
 
 # Check if the target directory is provided and exists
 if [[ -z "$TARGET_DIR" || ! -d "$TARGET_DIR" ]]; then
@@ -22,9 +23,11 @@ for b in $(seq 1 $BATCHES); do
   echo "Batch: $b"
   for ((i = 0; i < $TOTAL; i++)); do
     n=$(uuidgen)
-    file="${n}.${EXT}"
+    marker="${n}.${MARKER_EXT}"
+    file="${n}.${FILE_EXT}"
     echo "${file}"
     touch "${TARGET_DIR}/${file}"
+    touch "${TARGET_DIR}/${marker}"
   done
   echo "Generated $TOTAL files. Sleeping for ${DELAY}s..."
   sleep $DELAY
