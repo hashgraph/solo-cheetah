@@ -134,7 +134,7 @@ func (p *processor) upload(ctx context.Context, items <-chan ScannerResult) <-ch
 							Str("marker", item.Path).
 							Str("type", resp.Type).
 							Str("uploader", resp.Handler).
-							Msg("Received storage response")
+							Msg("Processed marker file")
 					}
 
 					pr.Result[resp.Type] = &resp
@@ -202,20 +202,10 @@ func (p *processor) remove(ctx context.Context, stored <-chan ProcessorResult) <
 					continue // skip file removal if there was an error
 				}
 
-				var remotePaths []string
-				for _, result := range resp.Result {
-					for _, dest := range result.Dest {
-						if result.Error == nil {
-							remotePaths = append(remotePaths, dest)
-						}
-					}
-				}
-
 				logx.As().Info().
 					Str("marker", resp.Path).
 					Str("processor", p.Info()).
-					Str("remote_paths", fmt.Sprintf("%v", remotePaths)).
-					Msg("Uploaded file to remote storage, removing local copies")
+					Msg("File uploading completed, removing local copies")
 
 				var removalCandidates []string
 				dir, fileName, _ := fsx.SplitFilePath(resp.Path)

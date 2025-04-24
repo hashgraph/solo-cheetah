@@ -128,7 +128,7 @@ func prepareProcessors(pc *config.PipelineConfig) ([]core.Processor, error) {
 		}
 
 		if pc.Processor.Storage.GCS.Enabled {
-			gcs, err := storage.NewGCS(fmt.Sprintf("gcs-%d-%s", i, pc.Name), *pc.Processor.Storage.GCS, *pc.Processor.Retry)
+			gcs, err := storage.NewGCSWithS3(fmt.Sprintf("gcs-%d-%s", i, pc.Name), *pc.Processor.Storage.GCS, *pc.Processor.Retry, pc.Processor.FileExtensions)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create GCS storage: %w", err)
 			}

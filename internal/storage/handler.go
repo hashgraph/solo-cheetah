@@ -53,10 +53,18 @@ func (h *handler) Put(ctx context.Context, marker core.ScannerResult, stored cha
 
 	log.Debug().Msg("Uploading candidate file")
 
-	_, err := h.runParallel(ctx, marker.Path, h.fileExtensions)
+	var dest []string
+	uploadResults, err := h.runParallel(ctx, marker.Path, h.fileExtensions)
+	if err == nil {
+		for _, r := range uploadResults {
+			dest = append(dest, r.Dest)
+		}
+	}
+
 	result := core.StorageResult{
 		Error:   err,
 		Src:     marker.Path,
+		Dest:    dest,
 		Handler: h.Info(),
 		Type:    h.Type(),
 	}

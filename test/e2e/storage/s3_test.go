@@ -14,59 +14,133 @@ import (
 	"testing"
 )
 
-func TestS3Handler_Put(t *testing.T) {
-	dataDir := "../../data"
-	configFile := path.Join(dataDir, ".cheetah", "cheetah.yaml")
-	err := config.Initialize(configFile)
-	require.NoError(t, err)
+type s3TestHandler struct {
+	dataDir      string
+	configFile   string
+	client       *minio.Client
+	bucketConfig *config.BucketConfig
+	retryConfig  *config.RetryConfig
+}
 
-	bucketConfig := config.Get().Pipelines[0].Processor.Storage.S3
-	retryConfig := config.Get().Pipelines[0].Processor.Retry
+func (h *s3TestHandler) loadConfig() error {
+	if h.configFile == "" {
+		h.configFile = path.Join(h.dataDir, ".cheetah", "cheetah.yaml")
+	}
+
+	return config.Initialize(h.configFile)
+}
+
+func (h *s3TestHandler) initClient(t *testing.T, bucketConfig *config.BucketConfig, retryConfig *config.RetryConfig) error {
+	h.bucketConfig = bucketConfig
+	h.retryConfig = retryConfig
 
 	// Setup S3 client
-	client, err := minio.New(bucketConfig.Endpoint, &minio.Options{
+	var err error
+	h.client, err = minio.New(bucketConfig.Endpoint, &minio.Options{
 		Creds:  credentials.NewStaticV4(bucketConfig.AccessKey, bucketConfig.SecretKey, ""),
 		Secure: bucketConfig.UseSSL,
 	})
-	require.NoError(t, err)
 
-	// Create a temporary file
-	tempFile, err := os.CreateTemp(path.Join(dataDir, "tmp"), "test-file-*.txt")
-	require.NoError(t, err)
-	defer fsx.RemoveFile(tempFile.Name())
+	return err
+}
 
-	content := []byte("This is a test file for S3 integration testing.")
-	_, err = tempFile.Write(content)
-	require.NoError(t, err)
-	fsx.CloseFile(tempFile)
-
-	// Create the S3 handler
-	handler, err := storage.NewS3("s3", *bucketConfig, *retryConfig, []string{".txt"})
-	require.NoError(t, err)
-
-	// Prepare the ScannerResult
-	item := core.ScannerResult{Path: tempFile.Name()}
-	stored := make(chan core.StorageResult, 1)
-
-	// Test Put method
-	handler.Put(context.Background(), item, stored)
-
-	// Verify the result
-	result := <-stored
-	require.NoError(t, result.Error)
-	require.Equal(t, tempFile.Name(), result.Src)
-
+func (h *s3TestHandler) verifyFile(t *testing.T, path string, cleanUp bool) {
 	// Verify the uploaded file exists in the bucket
-	_, fileName, _ := fsx.SplitFilePath(tempFile.Name())
-	objectName := fsx.CombineFilePath(bucketConfig.Prefix, fileName, ".txt")
-	attr, err := client.GetObjectAttributes(context.Background(), bucketConfig.Bucket, objectName, minio.ObjectAttributesOptions{})
+	_, name, _ := fsx.SplitFilePath(path)
+	objectName := fsx.CombineFilePath(h.bucketConfig.Prefix, name, ".txt")
+	attr, err := h.client.StatObject(context.Background(), h.bucketConfig.Bucket, objectName, minio.StatObjectOptions{})
 	require.NoError(t, err)
 
-	localChecksum, err := fsx.FileMD5(tempFile.Name())
+	localChecksum, err := fsx.FileMD5(path)
 	require.NoError(t, err)
 	require.Equal(t, localChecksum, attr.ETag)
 
 	// Cleanup
-	err = client.RemoveObject(context.Background(), bucketConfig.Bucket, objectName, minio.RemoveObjectOptions{})
+	if cleanUp {
+		err = h.client.RemoveObject(context.Background(), h.bucketConfig.Bucket, objectName, minio.RemoveObjectOptions{})
+		require.NoError(t, err)
+	}
+}
+
+func (h *s3TestHandler) upload(t *testing.T, handler core.Storage) {
+	// Create a temporary file
+	tmpDir := path.Join(h.dataDir, "tmp")
+	content := []byte("This is a test file for S3 integration testing.")
+
+	existingFile := path.Join(tmpDir, "test-existing.txt")
+	if !fsx.PathExists(existingFile) {
+		f, err := os.Create(existingFile)
+		require.NoError(t, err)
+		defer fsx.RemoveFile(existingFile)
+
+		_, err = f.Write(content)
+		require.NoError(t, err)
+		fsx.CloseFile(f)
+	}
+
+	tempFile := path.Join(tmpDir, "test-file.txt")
+	if !fsx.PathExists(tempFile) {
+		f, err := os.Create(tempFile)
+		require.NoError(t, err)
+		defer fsx.RemoveFile(tempFile)
+
+		_, err = f.Write(content)
+		require.NoError(t, err)
+		fsx.CloseFile(f)
+	}
+
+	// Prepare the ScannerResult
+	stored := make(chan core.StorageResult)
+
+	// Test Put method
+	go func() {
+		defer close(stored)
+		handler.Put(context.Background(), core.ScannerResult{Path: tempFile}, stored)
+		handler.Put(context.Background(), core.ScannerResult{Path: existingFile}, stored)
+	}()
+
+	// Verify the result
+	for result := range stored {
+		require.NoError(t, result.Error)
+	}
+
+	// Verify the uploaded file exists in the bucket
+	h.verifyFile(t, existingFile, true)
+	h.verifyFile(t, tempFile, false)
+}
+
+func TestS3_Put(t *testing.T) {
+	dataDir := "../../data"
+	var err error
+	h := &s3TestHandler{dataDir: dataDir}
+	err = h.loadConfig()
 	require.NoError(t, err)
+
+	pipeline := config.Get().Pipelines[0]
+
+	err = h.initClient(t, pipeline.Processor.Storage.S3, pipeline.Processor.Retry)
+	require.NoError(t, err)
+
+	handler, err := storage.NewS3("s3-1", *h.bucketConfig, *h.retryConfig, []string{".txt"})
+	require.NoError(t, err)
+
+	h.upload(t, handler)
+}
+
+func TestGCSWithS3_Put(t *testing.T) {
+	dataDir := "../../data"
+	var err error
+	h := &s3TestHandler{dataDir: dataDir}
+	err = h.loadConfig()
+	require.NoError(t, err)
+
+	pipeline := config.Get().Pipelines[0]
+
+	err = h.initClient(t, pipeline.Processor.Storage.GCS, pipeline.Processor.Retry)
+	require.NoError(t, err)
+
+	handler, err := storage.NewGCSWithS3("gcs-1", *h.bucketConfig, *h.retryConfig, []string{".txt"})
+	require.NoError(t, err)
+
+	h.upload(t, handler)
 }
