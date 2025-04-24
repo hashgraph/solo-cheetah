@@ -10,62 +10,86 @@ import (
 	"sync"
 )
 
+// handler is a base struct for managing file storage operations.
+//
+// Fields:
+//   - id: A unique identifier for the handler.
+//   - storageType: The type of storage (e.g., "S3", "Local").
+//   - fileExtensions: A list of file extensions to handle.
+//   - pathPrefix: The prefix for the destination path.
+//   - preSync: A function to validate or prepare the destination before syncing.
+//   - syncFile: A function to handle the actual file synchronization.
 type handler struct {
-	id string
-
-	storageType string
-
+	id             string
+	storageType    string
 	fileExtensions []string
-
-	// pathPrefix is the prefix for the destination path
-	pathPrefix string
-
-	// preSync is a function that checks if the destination path is valid
-	preSync func(ctx context.Context) error
-
-	// syncFile is a function that synchronizes the file to the storage
-	syncFile func(ctx context.Context, src string, dest string) (*core.UploadInfo, error)
+	pathPrefix     string
+	preSync        func(ctx context.Context) error
+	syncFile       func(ctx context.Context, src string, dest string) (*core.UploadInfo, error)
 }
 
-func (u *handler) Info() string {
-	return u.id
+// Info returns the unique identifier of the handler.
+func (h *handler) Info() string {
+	return h.id
 }
 
-func (u *handler) Type() string {
-	return u.storageType
+// Type returns the storage type of the handler.
+func (h *handler) Type() string {
+	return h.storageType
 }
 
-func (u *handler) Put(ctx context.Context, marker core.ScannerResult, stored chan<- core.StorageResult) {
+// Put uploads a file to the storage and sends the result to the provided channel.
+//
+// Parameters:
+//   - ctx: The context for managing request deadlines and cancellations.
+//   - marker: The file to be uploaded.
+//   - stored: A channel to send the result of the storage operation.
+func (h *handler) Put(ctx context.Context, marker core.ScannerResult, stored chan<- core.StorageResult) {
 	log := logx.As().With().
 		Str("marker", marker.Path).
-		Str("storage_type", u.Type()).
-		Str("handler", u.Info()).
+		Str("storage_type", h.Type()).
+		Str("handler", h.Info()).
 		Logger()
 
-	log.Debug().Str("storage_type", u.Type()).Msg("Uploading candidate file")
+	log.Debug().Msg("Uploading candidate file")
 
-	_, err := u.runParallel(ctx, marker.Path, u.fileExtensions)
-	result := core.StorageResult{Error: err, Src: marker.Path, Handler: u.Info(), Type: u.Type()}
+	_, err := h.runParallel(ctx, marker.Path, h.fileExtensions)
+	result := core.StorageResult{
+		Error:   err,
+		Src:     marker.Path,
+		Handler: h.Info(),
+		Type:    h.Type(),
+	}
 
 	select {
 	case stored <- result:
 		if err == nil {
-			log.Debug().Str("storage_type", u.Type()).Msg("Successfully uploaded to storage")
+			log.Debug().Msg("Successfully uploaded to storage")
 		} else {
-			log.Error().Err(err).Str("storage_type", u.Type()).Msg("Failed to upload to storage")
+			log.Error().Err(err).Msg("Failed to upload to storage")
 		}
 	case <-ctx.Done():
-		log.Warn().Str("storage_type", u.Type()).Msg("Context canceled while uploading storage")
+		log.Warn().Msg("Context canceled while uploading to storage")
 	}
 }
 
-func (u *handler) runParallel(ctx context.Context, markerFile string, candidateExtensions []string) ([]*core.UploadInfo, error) {
+// runParallel synchronizes multiple files in parallel based on the provided extensions.
+//
+// Parameters:
+//   - ctx: The context for managing request deadlines and cancellations.
+//   - markerFile: The base file to be synchronized.
+//   - candidateExtensions: A list of file extensions to process.
+//
+// Returns:
+//   - A slice of UploadInfo containing details of the uploaded files.
+//   - An error if any file fails to upload.
+func (h *handler) runParallel(ctx context.Context, markerFile string, candidateExtensions []string) ([]*core.UploadInfo, error) {
 	if markerFile == "" || len(candidateExtensions) == 0 {
 		return nil, errors.New("invalid marker file or candidate extensions")
 	}
 
-	if err := u.preSync(ctx); err != nil {
-		return nil, err
+	if err := h.preSync(ctx); err != nil {
+		return nil, fmt.Errorf("pre-sync validation failed: %w", err)
 	}
 
 	dir, fileName, _ := fsx.SplitFilePath(markerFile)
@@ -79,8 +103,9 @@ func (u *handler) runParallel(ctx context.Context, markerFile string, candidateE
 		go func(ext string) {
 			defer wg.Done()
 			src := fsx.CombineFilePath(dir, fileName, ext)
-			dest := fsx.CombineFilePath(u.pathPrefix, fileName, ext)
-			result, err := u.syncFile(ctx, src, dest)
+			dest := fsx.CombineFilePath(h.pathPrefix, fileName, ext)
+
+			result, err := h.syncFile(ctx, src, dest)
 			if err != nil {
 				errChan <- fmt.Errorf("failed to upload file %s: %w", src, err)
 				return

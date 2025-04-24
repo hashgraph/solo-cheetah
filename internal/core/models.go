@@ -105,6 +105,18 @@ type StorageResult struct {
 	Handler string
 }
 
+// UploadInfo represents metadata about a file upload operation.
+//
+// Fields:
+//   - Src: The source path of the file being uploaded.
+//   - Dest: The destination path where the file was uploaded.
+//   - ChecksumType: The type of checksum used (e.g., "md5").
+//   - Checksum: The checksum value of the uploaded file.
+//   - Size: The size of the uploaded file in bytes.
+//   - LastModified: The timestamp of the last modification of the uploaded file.
+//
+// Notes:
+//   - This struct is used to provide detailed information about a file upload operation.
 type UploadInfo struct {
 	Src          string
 	Dest         string

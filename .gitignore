@@ -467,5 +467,4 @@ secring.*
 .task
 vendor
 test/data/hgcapp
-test/data/backup
 test_data/backup

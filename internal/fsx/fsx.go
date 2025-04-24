@@ -87,6 +87,7 @@ func RemoveFile(file string) {
 		fmt.Printf("warning: failed to remove file: %v\n", err)
 	}
 }
+
 func FileMD5(filePath string) (string, error) {
 	file, err := os.Open(filePath)
 	if err != nil {
