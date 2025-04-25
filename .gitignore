@@ -468,3 +468,4 @@ secring.*
 vendor
 test/data/hgcapp
 test_data/backup
+test/data/backup

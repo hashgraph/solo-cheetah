@@ -44,7 +44,7 @@ pipelines:
           path: test/data/backup/recordStreams
           mode: 0755
         remoteHost: # not needed, but can be used to store the file remotely if needed
-          enabled: true
+          enabled: false
           host: "my-remote-vm"
           port: 22
           path: /opt/hgcapp/backup/recordStreams
@@ -87,7 +87,7 @@ pipelines:
           path: test/data/backup/eventsStreams
           mode: 0755
         remoteHost: # not needed, but can be used to store the file remotely if needed
-          enabled: true
+          enabled: false
           host: "my-remote-vm"
           port: 22
           path: /opt/hgcapp/backup/eventsStreams

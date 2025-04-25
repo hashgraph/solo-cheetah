@@ -87,7 +87,7 @@ func (p *processor) upload(ctx context.Context, items <-chan ScannerResult) <-ch
 			case <-ctx.Done():
 				logx.As().Warn().Msg("Processor context cancelled, stopping uploading files")
 			default:
-				if !fsx.PathExists(item.Path) {
+				if _, exists := fsx.PathExists(item.Path); !exists {
 					continue
 				}
 
@@ -98,7 +98,7 @@ func (p *processor) upload(ctx context.Context, items <-chan ScannerResult) <-ch
 					Result: make(map[string]*StorageResult),
 				}
 
-				logx.As().Info().Str("marker", item.Path).Msg("Processing marker file")
+				logx.As().Info().Str("marker", item.Path).Msg("Processor processing marker file")
 
 				// parallel upload
 				var wg sync.WaitGroup
@@ -122,19 +122,6 @@ func (p *processor) upload(ctx context.Context, items <-chan ScannerResult) <-ch
 						if pr.Error == nil {
 							pr.Error = fmt.Errorf("%s: %s", resp.Error, resp.Src) // set the first error
 						}
-
-						logx.As().Error().Err(resp.Error).
-							Str("marker", item.Path).
-							Str("type", resp.Type).
-							Str("uploader", resp.Handler).
-							Msg("Error in storage response")
-
-					} else {
-						logx.As().Info().
-							Str("marker", item.Path).
-							Str("type", resp.Type).
-							Str("uploader", resp.Handler).
-							Msg("Processed marker file")
 					}
 
 					pr.Result[resp.Type] = &resp
@@ -150,9 +137,10 @@ func (p *processor) upload(ctx context.Context, items <-chan ScannerResult) <-ch
 				// fail fast if any storage operation failed
 				if pr.Error != nil {
 					logx.As().Warn().
+						Err(pr.Error).
 						Str("processor", p.Info()).
 						Str("marker", item.Path).
-						Msg("Failed to store item in all storages; stopping file upload...")
+						Msg("One or more storage sync operation has failed; stopping file upload...")
 				}
 			}
 		}
@@ -202,19 +190,20 @@ func (p *processor) remove(ctx context.Context, stored <-chan ProcessorResult) <
 					continue // skip file removal if there was an error
 				}
 
-				logx.As().Info().
-					Str("marker", resp.Path).
-					Str("processor", p.Info()).
-					Msg("File uploading completed, removing local copies")
-
 				var removalCandidates []string
 				dir, fileName, _ := fsx.SplitFilePath(resp.Path)
 				for _, ext := range p.fileExtensions {
 					removalCandidates = append(removalCandidates, fsx.CombineFilePath(dir, fileName, ext))
 				}
 
+				logx.As().Info().
+					Str("marker", resp.Path).
+					Str("processor", p.Info()).
+					Str("local_files", fmt.Sprintf("%v", removalCandidates)).
+					Msg("Processor processed marker file, removing local copies")
+
 				for _, pathToRemove := range removalCandidates {
-					if fsx.PathExists(pathToRemove) {
+					if _, exists := fsx.PathExists(pathToRemove); exists {
 						err := os.Remove(pathToRemove)
 						if err != nil {
 							logx.As().

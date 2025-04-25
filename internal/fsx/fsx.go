@@ -12,11 +12,13 @@ import (
 	"strings"
 )
 
-func PathExists(filePath string) bool {
-	if _, err := os.Stat(filePath); errors.Is(err, os.ErrNotExist) {
-		return false
+func PathExists(filePath string) (os.FileInfo, bool) {
+	s, err := os.Stat(filePath)
+	if err != nil && errors.Is(err, os.ErrNotExist) {
+		return s, false
 	}
-	return true
+
+	return s, true
 }
 
 func Copy(src string, dst string, perm os.FileMode) error {
@@ -43,6 +45,8 @@ func Copy(src string, dst string, perm os.FileMode) error {
 	if err = outputFile.Sync(); err != nil {
 		return fmt.Errorf("failed to flush destination file: %w", err)
 	}
+
+	CloseFile(outputFile)
 
 	return nil
 }
@@ -91,7 +95,7 @@ func RemoveFile(file string) {
 func FileMD5(filePath string) (string, error) {
 	file, err := os.Open(filePath)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("failed to open file: %w", err)
 	}
 
 	defer CloseFile(file)
@@ -99,7 +103,7 @@ func FileMD5(filePath string) (string, error) {
 	hash := md5.New()
 	_, err = io.Copy(hash, file)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("failed to compute hash of the file: %w", err)
 	}
 
 	return hex.EncodeToString(hash.Sum(nil)), nil

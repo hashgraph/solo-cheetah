@@ -38,7 +38,7 @@ func (s *s3Handler) ensureBucketExists(ctx context.Context) error {
 		logx.As().Debug().
 			Str("storage_type", s.Type()).
 			Str("bucket", s.bucketConfig.Bucket).
-			Msg("Bucket exists and already checked")
+			Msg("Bucket exists in cache")
 		return nil
 	}
 
@@ -47,17 +47,11 @@ func (s *s3Handler) ensureBucketExists(ctx context.Context) error {
 		return fmt.Errorf("failed to check if bucket exists: %w", err)
 	}
 
-	logx.As().Info().
-		Str("storage_type", s.Type()).
-		Str("bucket", s.bucketConfig.Bucket).
-		Bool("exists", exists).
-		Msg("Bucket existence check")
-
 	if !exists {
 		logx.As().Info().
 			Str("storage_type", s.Type()).
 			Str("bucket", s.bucketConfig.Bucket).
-			Msg("creating bucket")
+			Msg("Creating bucket")
 		if err := s.client.MakeBucket(ctx, s.bucketConfig.Bucket, minio.MakeBucketOptions{Region: s.bucketConfig.Region}); err != nil {
 			return fmt.Errorf("failed to create bucket: %w", err)
 		}
@@ -92,7 +86,7 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 			Str("storage_type", s.Type()).
 			Str("bucket", s.bucketConfig.Bucket).
 			Time("last_modified", attr.LastModified).
-			Msg("File already exists, skipping upload")
+			Msg(fmt.Sprintf("File already exists in %s bucket, skipping upload", s.Type()))
 		return &core.UploadInfo{
 			Src:          src,
 			Dest:         attr.Key,

@@ -69,13 +69,13 @@ func (h *handler) Put(ctx context.Context, marker core.ScannerResult, stored cha
 		Type:    h.Type(),
 	}
 
+	if err == nil {
+		log.Info().Str("marker", marker.Path).Msg(fmt.Sprintf("%s successfully handled file", h.Type()))
+	} else {
+		log.Error().Str("marker", marker.Path).Stack().Err(err).Msg(fmt.Sprintf("%s failed to handle file", h.Type()))
+	}
 	select {
 	case stored <- result:
-		if err == nil {
-			log.Debug().Msg("Successfully uploaded to storage")
-		} else {
-			log.Error().Err(err).Msg("Failed to upload to storage")
-		}
 	case <-ctx.Done():
 		log.Warn().Msg("Context canceled while uploading to storage")
 	}
@@ -111,11 +111,16 @@ func (h *handler) runParallel(ctx context.Context, markerFile string, candidateE
 		go func(ext string) {
 			defer wg.Done()
 			src := fsx.CombineFilePath(dir, fileName, ext)
+			if _, exists := fsx.PathExists(src); !exists {
+				logx.As().Warn().Str("src", src).Str("storage_type", h.Type()).Msg("Source file does not exist, skipping upload")
+				return
+			}
+
 			dest := fsx.CombineFilePath(h.pathPrefix, fileName, ext)
 
 			result, err := h.syncFile(ctx, src, dest)
 			if err != nil {
-				errChan <- fmt.Errorf("failed to upload file %s: %w", src, err)
+				errChan <- fmt.Errorf("failed to upload file %s in %s: %w", src, h.Type(), err)
 				return
 			}
 
