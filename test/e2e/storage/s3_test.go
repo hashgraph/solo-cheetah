@@ -68,7 +68,7 @@ func (h *s3TestHandler) upload(t *testing.T, handler core.Storage) {
 	content := []byte("This is a test file for S3 integration testing.")
 
 	existingFile := path.Join(tmpDir, "test-existing.txt")
-	if !fsx.PathExists(existingFile) {
+	if _, exists := fsx.PathExists(existingFile); !exists {
 		f, err := os.Create(existingFile)
 		require.NoError(t, err)
 		defer fsx.RemoveFile(existingFile)
@@ -79,7 +79,7 @@ func (h *s3TestHandler) upload(t *testing.T, handler core.Storage) {
 	}
 
 	tempFile := path.Join(tmpDir, "test-file.txt")
-	if !fsx.PathExists(tempFile) {
+	if _, exists := fsx.PathExists(tempFile); !exists {
 		f, err := os.Create(tempFile)
 		require.NoError(t, err)
 		defer fsx.RemoveFile(tempFile)

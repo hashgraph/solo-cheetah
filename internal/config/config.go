@@ -76,10 +76,6 @@ type ProcessorConfig struct {
 type RetryConfig struct {
 	// Limit is the maximum number of retry attempts.
 	Limit int
-	// Interval specifies the interval between retries (e.g., "1s").
-	Interval string
-	// Backoff specifies the backoff strategy (e.g., "exponential").
-	Backoff string
 }
 
 // StorageConfig holds the configuration for storage backends.

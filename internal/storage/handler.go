@@ -70,10 +70,11 @@ func (h *handler) Put(ctx context.Context, marker core.ScannerResult, stored cha
 	}
 
 	if err == nil {
-		log.Info().Str("marker", marker.Path).Msg(fmt.Sprintf("%s successfully handled file", h.Type()))
+		log.Info().Str("marker", marker.Path).Msg(fmt.Sprintf("%s successfully handled the marker file", h.Type()))
 	} else {
 		log.Error().Str("marker", marker.Path).Stack().Err(err).Msg(fmt.Sprintf("%s failed to handle file", h.Type()))
 	}
+
 	select {
 	case stored <- result:
 	case <-ctx.Done():
@@ -82,6 +83,10 @@ func (h *handler) Put(ctx context.Context, marker core.ScannerResult, stored cha
 }
 
 // runParallel synchronizes multiple files in parallel based on the provided extensions.
+//
+// The list of candidate extensions should not be too many as it uses separate goroutines to process each file extension
+// and may lead to resource exhaustion if too many goroutines are spawned. If we need to process more than 10 extensions,
+// consider batching them using separate pipelines and allocating a subset of extensions to each pipeline.
 //
 // Parameters:
 //   - ctx: The context for managing request deadlines and cancellations.

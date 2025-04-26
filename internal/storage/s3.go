@@ -11,39 +11,36 @@ import (
 	"golang.hedera.com/solo-cheetah/internal/logx"
 )
 
-// s3Handler is a storage handler for managing file operations with an S3-compatible service.
-//
-// Fields:
-//   - handler: Embeds the base handler for common storage operations.
-//   - client: The MinIO client used for interacting with the S3 service.
-//   - bucketConfig: Configuration for the S3 bucket.
-//   - retryConfig: Configuration for retrying failed operations.
 type s3Handler struct {
 	*handler
 	client       *minio.Client
 	bucketConfig config.BucketConfig
 	retryConfig  config.RetryConfig
-	bucketExists map[string]bool // a cache to track bucket existence and avoid repeated checks.
+	bucketExists map[string]bool
 }
 
-// ensureBucketExists checks if the S3 bucket exists and creates it if necessary.
-//
-// Parameters:
-//   - ctx: The context for managing request deadlines and cancellations.
-//
-// Returns:
-//   - An error if the bucket cannot be checked or created, otherwise nil.
+// ensureBucketExists checks if the bucket exists in S3. If it doesn't exist, it creates the bucket.
 func (s *s3Handler) ensureBucketExists(ctx context.Context) error {
 	if _, exists := s.bucketExists[s.bucketConfig.Bucket]; exists {
 		logx.As().Debug().
 			Str("storage_type", s.Type()).
 			Str("bucket", s.bucketConfig.Bucket).
-			Msg("Bucket exists in cache")
+			Msg("Bucket existence confirmed from cache")
 		return nil
 	}
 
+	logx.As().Debug().
+		Str("storage_type", s.Type()).
+		Str("bucket", s.bucketConfig.Bucket).
+		Msg("Checking if bucket exists")
+
 	exists, err := s.client.BucketExists(ctx, s.bucketConfig.Bucket)
 	if err != nil {
+		logx.As().Error().
+			Str("storage_type", s.Type()).
+			Str("bucket", s.bucketConfig.Bucket).
+			Err(err).
+			Msg("Failed to check bucket existence")
 		return fmt.Errorf("failed to check if bucket exists: %w", err)
 	}
 
@@ -51,29 +48,39 @@ func (s *s3Handler) ensureBucketExists(ctx context.Context) error {
 		logx.As().Info().
 			Str("storage_type", s.Type()).
 			Str("bucket", s.bucketConfig.Bucket).
-			Msg("Creating bucket")
+			Msg("Bucket does not exist, creating it")
 		if err := s.client.MakeBucket(ctx, s.bucketConfig.Bucket, minio.MakeBucketOptions{Region: s.bucketConfig.Region}); err != nil {
+			logx.As().Error().
+				Str("storage_type", s.Type()).
+				Str("bucket", s.bucketConfig.Bucket).
+				Err(err).
+				Msg("Failed to create bucket")
 			return fmt.Errorf("failed to create bucket: %w", err)
 		}
+		logx.As().Info().
+			Str("storage_type", s.Type()).
+			Str("bucket", s.bucketConfig.Bucket).
+			Msg("Bucket created successfully")
 	}
 
 	s.bucketExists[s.bucketConfig.Bucket] = true
 	return nil
 }
 
-// syncWithBucket uploads a file to the S3 bucket and verifies its checksum.
-//
-// Parameters:
-//   - ctx: The context for managing request deadlines and cancellations.
-//   - src: The source file path to upload.
-//   - objectName: The destination object name in the S3 bucket.
-//
-// Returns:
-//   - A pointer to UploadInfo containing details of the uploaded file.
-//   - An error if the upload fails or the checksum does not match.
+// syncWithBucket uploads a file to the S3 bucket. It skips the upload if the file already exists with the same checksum.
 func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) (*core.UploadInfo, error) {
+	logx.As().Debug().
+		Str("src", src).
+		Str("object", objectName).
+		Str("bucket", s.bucketConfig.Bucket).
+		Msg("Starting file upload to bucket")
+
 	localChecksum, err := fsx.FileMD5(src)
 	if err != nil {
+		logx.As().Error().
+			Str("src", src).
+			Err(err).
+			Msg("Failed to calculate local file checksum")
 		return nil, fmt.Errorf("failed to calculate local checksum: %w", err)
 	}
 
@@ -83,10 +90,9 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 			Str("src", src).
 			Str("object", objectName).
 			Str("md5", attr.ETag).
-			Str("storage_type", s.Type()).
 			Str("bucket", s.bucketConfig.Bucket).
 			Time("last_modified", attr.LastModified).
-			Msg(fmt.Sprintf("File already exists in %s bucket, skipping upload", s.Type()))
+			Msg("File already exists in bucket, skipping upload")
 		return &core.UploadInfo{
 			Src:          src,
 			Dest:         attr.Key,
@@ -97,25 +103,43 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 		}, nil
 	}
 
+	logx.As().Info().
+		Str("src", src).
+		Str("object", objectName).
+		Str("bucket", s.bucketConfig.Bucket).
+		Msg("Uploading file to bucket")
+
 	info, err := s.client.FPutObject(ctx, s.bucketConfig.Bucket, objectName, src, minio.PutObjectOptions{
+		SendContentMd5:        true,
 		ConcurrentStreamParts: false,
 	})
 	if err != nil {
+		logx.As().Error().
+			Str("src", src).
+			Str("object", objectName).
+			Str("bucket", s.bucketConfig.Bucket).
+			Err(err).
+			Msg("Failed to upload file to bucket")
 		return nil, fmt.Errorf("failed to upload file to S3: %w", err)
 	}
 
 	if info.ETag != localChecksum {
+		logx.As().Error().
+			Str("src", src).
+			Str("object", objectName).
+			Str("expected_md5", localChecksum).
+			Str("actual_md5", info.ETag).
+			Msg("Checksum mismatch after upload")
 		return nil, fmt.Errorf("checksum mismatch after upload: expected %s, got %s", localChecksum, info.ETag)
 	}
 
 	logx.As().Info().
 		Str("src", src).
 		Str("object", objectName).
-		Str("Etag", info.ETag).
-		Str("storage_type", s.Type()).
+		Str("md5", info.ETag).
 		Str("bucket", s.bucketConfig.Bucket).
 		Time("last_modified", info.LastModified).
-		Msg("File uploaded to the bucket")
+		Msg("File uploaded successfully to the bucket")
 
 	return &core.UploadInfo{
 		Src:          src,
@@ -127,8 +151,13 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 	}, nil
 }
 
+// newS3Handler initializes a new S3 handler with the provided configuration and retry settings.
 func newS3Handler(id string, storageType string, bucketConfig config.BucketConfig, retryConfig config.RetryConfig, fileExtensions []string) (core.Storage, error) {
 	if err := config.ValidateBucketConfig(bucketConfig); err != nil {
+		logx.As().Error().
+			Str("storage_type", storageType).
+			Err(err).
+			Msg("Invalid bucket configuration")
 		return nil, err
 	}
 
@@ -138,8 +167,17 @@ func newS3Handler(id string, storageType string, bucketConfig config.BucketConfi
 		MaxRetries: retryConfig.Limit,
 	})
 	if err != nil {
+		logx.As().Error().
+			Str("storage_type", storageType).
+			Err(err).
+			Msg("Failed to create MinIO client")
 		return nil, fmt.Errorf("failed to create minio client: %w", err)
 	}
+
+	logx.As().Debug().
+		Str("storage_type", storageType).
+		Str("endpoint", bucketConfig.Endpoint).
+		Msg("MinIO client created successfully")
 
 	s3 := &s3Handler{
 		handler: &handler{
@@ -154,39 +192,23 @@ func newS3Handler(id string, storageType string, bucketConfig config.BucketConfi
 		bucketExists: make(map[string]bool),
 	}
 
-	// Initialize the handler functions
 	s3.handler.preSync = s3.ensureBucketExists
 	s3.handler.syncFile = s3.syncWithBucket
+
+	logx.As().Debug().
+		Str("id", s3.Info()).
+		Str("storage_type", TypeLocalDir).
+		Msg("S3 storage handler created successfully")
 
 	return s3, nil
 }
 
-// NewS3 creates a new instance of s3Handler to support a native S3 storage
-//
-// Parameters:
-//   - id: A unique identifier for the handler.
-//   - bucketConfig: Configuration for the S3 bucket.
-//   - retryConfig: Configuration for retrying failed operations.
-//   - fileExtensions: A list of file extensions to handle.
-//
-// Returns:
-//   - A core.Storage instance for interacting with the S3 service.
-//   - An error if the handler cannot be created.
+// NewS3 creates a new S3 storage handler.
 func NewS3(id string, bucketConfig config.BucketConfig, retryConfig config.RetryConfig, fileExtensions []string) (core.Storage, error) {
 	return newS3Handler(id, TypeS3, bucketConfig, retryConfig, fileExtensions)
 }
 
-// NewGCSWithS3 creates a new instance of s3Handler to support GCS with S3 compatible API
-//
-// Parameters:
-//   - id: A unique identifier for the handler.
-//   - bucketConfig: Configuration for the S3 bucket.
-//   - retryConfig: Configuration for retrying failed operations.
-//   - fileExtensions: A list of file extensions to handle.
-//
-// Returns:
-//   - A core.Storage instance for interacting with the S3 service.
-//   - An error if the handler cannot be created.
+// NewGCSWithS3 creates a new GCS storage handler using the S3-compatible API.
 func NewGCSWithS3(id string, bucketConfig config.BucketConfig, retryConfig config.RetryConfig, fileExtensions []string) (core.Storage, error) {
 	return newS3Handler(id, TypeGCS, bucketConfig, retryConfig, fileExtensions)
 }
