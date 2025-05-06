@@ -9,7 +9,7 @@ import (
 
 func TestInitialize(t *testing.T) {
 	dataDir := "../../test/data"
-	configFile := path.Join(dataDir, ".cheetah", "cheetah.yaml")
+	configFile := path.Join(dataDir, "../config/.cheetah", "cheetah.yaml")
 
 	_ = os.Setenv("CHEETAH_LOG.LEVEL", "Debug") // use viper's SetEnvPrefix and automatic env var loading
 	_ = os.Setenv("S3_ACCESS_KEY", "test")      // custom env var loading based on config
