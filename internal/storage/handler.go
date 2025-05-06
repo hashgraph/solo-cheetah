@@ -85,8 +85,10 @@ func (h *handler) Put(ctx context.Context, marker core.ScannerResult, stored cha
 // runParallel synchronizes multiple files in parallel based on the provided extensions.
 //
 // The list of candidate extensions should not be too many as it uses separate goroutines to process each file extension
-// and may lead to resource exhaustion if too many goroutines are spawned. If we need to process more than 10 extensions,
-// consider batching them using separate pipelines and allocating a subset of extensions to each pipeline.
+// and may lead to resource exhaustion if too many goroutines are spawned. If we need to process too may (i.e. more than
+// 10 extensions) for a single marker file, we should consider batching them using separate pipelines and different
+// marker files. Alternatively, we need to limit the number of goroutines spawned in this method to avoid overwhelming
+// the system.
 //
 // Parameters:
 //   - ctx: The context for managing request deadlines and cancellations.
