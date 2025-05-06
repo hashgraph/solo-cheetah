@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"golang.hedera.com/solo-cheetah/internal/core"
-	"golang.hedera.com/solo-cheetah/internal/fsx"
-	"golang.hedera.com/solo-cheetah/internal/logx"
+	"golang.hedera.com/solo-cheetah/pkg/fsx"
+	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"sync"
 )
 

@@ -2,7 +2,7 @@ package core
 
 import (
 	"context"
-	"golang.hedera.com/solo-cheetah/internal/logx"
+	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"os"
 	"path/filepath"
 )

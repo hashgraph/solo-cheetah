@@ -3,37 +3,16 @@ package config
 import (
 	"fmt"
 	"github.com/spf13/viper"
+	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"os"
 )
 
 // Config holds the global configuration for the application.
 type Config struct {
 	// Log contains logging-related configuration.
-	Log *LoggingConfig
+	Log *logx.LoggingConfig
 	// Pipelines is a list of pipeline configurations.
 	Pipelines []*PipelineConfig
-}
-
-// LoggingConfig holds the configuration for logging.
-type LoggingConfig struct {
-	// Level is the log level to use (e.g., "Info", "Debug").
-	Level string
-	// ConsoleLogging enables logging to the console.
-	ConsoleLogging bool
-	// FileLogging enables logging to a file.
-	FileLogging bool
-	// Directory specifies the directory for log files (used if FileLogging is enabled).
-	Directory string
-	// Filename is the name of the log file.
-	Filename string
-	// MaxSize is the maximum size (in MB) of a log file before it is rolled.
-	MaxSize int
-	// MaxBackups is the maximum number of rolled log files to keep.
-	MaxBackups int
-	// MaxAge is the maximum age (in days) to keep a log file.
-	MaxAge int
-	// Compress enables compression of rolled log files.
-	Compress bool
 }
 
 // PipelineConfig holds the configuration for a single pipeline.
@@ -137,7 +116,7 @@ type LocalDirConfig struct {
 }
 
 var config = Config{
-	Log: &LoggingConfig{
+	Log: &logx.LoggingConfig{
 		Level:          "Info",
 		ConsoleLogging: true,
 		FileLogging:    false,
