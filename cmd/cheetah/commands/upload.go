@@ -38,12 +38,14 @@ func runUpload(ctx context.Context) {
 	ctx, cancelFunc := context.WithCancel(ctx)
 	defer cancelFunc()
 
-	startProfiling(ctx)
-
 	// Initialize configuration
 	if err := config.Initialize(flagConfig); err != nil {
 		logx.As().Fatal().Err(err).Msg("Failed to initialize config")
-		return
+	}
+
+	err := startProfiling(ctx)
+	if err != nil {
+		logx.As().Fatal().Err(err).Msg("Failed to initialize profiling")
 	}
 
 	var wg sync.WaitGroup
@@ -81,6 +83,7 @@ func runUpload(ctx context.Context) {
 	go func() {
 		wg.Wait()
 		logx.As().Info().Msg("All pipelines are stopped")
+		cancelFunc()
 	}()
 
 	// Handle OS signals for graceful shutdown
@@ -218,6 +221,11 @@ func startPipeline(ctx context.Context, c *config.PipelineConfig,
 
 			if errorFound == true {
 				return fmt.Errorf("pipeline '%s' encountered errors", c.Name)
+			}
+
+			if flagPoll == false {
+				logx.As().Info().Str("pipeline", c.Name).Msg("Polling is disabled, exiting pipeline...")
+				return nil
 			}
 
 			// delay

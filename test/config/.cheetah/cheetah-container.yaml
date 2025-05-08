@@ -1,11 +1,19 @@
 log:
   fileLogging: true
   level: Info
-  directory: /app/data/logs
+  directory: /app/logs
   fileName: cheetah.log
   maxSize: 1
   maxBackups: 10
   maxAge: 30
+stats:
+    enabled: true
+    interval: 5s
+    directory: /app/stats
+    enableServer: true
+    serverHost: 0.0.0.0
+    serverPort: 6060
+    maxSize: 100 # in MB
 pipelines:
   - name: record-stream-uploader
     scanner:

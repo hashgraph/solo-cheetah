@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"github.com/spf13/viper"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
+	"golang.hedera.com/solo-cheetah/pkg/sniff"
 	"os"
 )
 
@@ -13,6 +14,8 @@ type Config struct {
 	Log *logx.LoggingConfig
 	// Pipelines is a list of pipeline configurations.
 	Pipelines []*PipelineConfig
+	// Stats contains the statistics configuration.
+	Stats *sniff.StatsConfig
 }
 
 // PipelineConfig holds the configuration for a single pipeline.
@@ -122,6 +125,9 @@ var config = Config{
 		FileLogging:    false,
 	},
 	Pipelines: []*PipelineConfig{},
+	Stats: &sniff.StatsConfig{
+		Enabled: false,
+	},
 }
 
 // Initialize loads the configuration from the specified file.

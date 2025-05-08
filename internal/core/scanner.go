@@ -54,7 +54,7 @@ func (s *scanner) Scan(ctx context.Context, path string, ech chan<- error) <-cha
 					logx.As().Warn().
 						Str("path", path).
 						Str("scanner", s.Info()).
-						Msg("File seems to have been deleted during scan, ignoring error...")
+						Msg("Path doesn't exists...")
 					return nil
 				}
 
