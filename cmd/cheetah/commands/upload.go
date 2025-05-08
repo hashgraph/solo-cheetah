@@ -38,6 +38,8 @@ func runUpload(ctx context.Context) {
 	ctx, cancelFunc := context.WithCancel(ctx)
 	defer cancelFunc()
 
+	startProfiling(ctx)
+
 	// Initialize configuration
 	if err := config.Initialize(flagConfig); err != nil {
 		logx.As().Fatal().Err(err).Msg("Failed to initialize config")
