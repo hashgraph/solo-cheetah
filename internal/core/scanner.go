@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ type scanner struct {
 	id      string
 	path    string
 	pattern string
+	walker  *fsx.Walker
 }
 
 // Info returns a unique identifier for the scanner or processor instance.
@@ -47,14 +49,15 @@ func (s *scanner) Info() string {
 func (s *scanner) Scan(ctx context.Context, path string, ech chan<- error) <-chan ScannerResult {
 	items := make(chan ScannerResult)
 	go func() {
+		defer s.walker.End()
 		defer close(items)
-		err := filepath.Walk(path, func(path string, info os.FileInfo, err error) error {
+		err := s.walker.Start(path, func(path string, info os.FileInfo, err error) error {
 			if err != nil {
 				if os.IsNotExist(err) {
 					logx.As().Warn().
 						Str("path", path).
 						Str("scanner", s.Info()).
-						Msg("Path doesn't exists...")
+						Msg("Path doesn't exists, skipping path...")
 					return nil
 				}
 
@@ -105,20 +108,21 @@ func (s *scanner) Scan(ctx context.Context, path string, ech chan<- error) <-cha
 	return items
 }
 
-// NewScanner creates a new instance of the scanner with the specified configuration.
+// NewScanner creates and initializes a new scanner instance.
 //
 // Parameters:
 //   - id: A unique identifier for the scanner instance.
-//   - path: The root directory path where the scanner will start searching for files.
-//   - pattern: The file extension pattern to match during the scan (e.g., ".txt").
+//   - path: The root directory path to scan.
+//   - pattern: The file extension pattern to match (e.g., ".txt").
+//   - batchSize: The maximum number of directory entries to read at once.
 //
 // Returns:
 //   - A Scanner instance configured with the provided parameters.
-//   - An error if the scanner could not be created.
+//   - An error if the scanner cannot be initialized.
 //
 // Notes:
-//   - The scanner uses the provided `path` and `pattern` to filter files during the scan process.
-//   - Ensure that the `path` exists and is accessible before using the scanner.
-func NewScanner(id string, path string, pattern string) (Scanner, error) {
-	return &scanner{id: id, path: path, pattern: pattern}, nil
+//   - The scanner uses a Walker to traverse the directory tree.
+//   - The batchSize parameter controls how many directory entries are read in a single operation.
+func NewScanner(id string, path string, pattern string, batchSize int) (Scanner, error) {
+	return &scanner{id: id, path: path, pattern: pattern, walker: fsx.NewWalker(batchSize)}, nil
 }
