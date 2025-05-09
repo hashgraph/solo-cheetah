@@ -52,7 +52,7 @@ func runUpload(ctx context.Context) {
 	for _, pipeline := range config.Get().Pipelines {
 		// Create scanner
 		scanner, err := core.NewScanner(fmt.Sprintf("scanner-%s", pipeline.Name),
-			pipeline.Scanner.Path, pipeline.Scanner.Pattern)
+			pipeline.Scanner.Path, pipeline.Scanner.Pattern, pipeline.Scanner.BatchSize)
 		if err != nil {
 			logx.As().Error().Err(err).Msg("Failed to create scanner")
 			return

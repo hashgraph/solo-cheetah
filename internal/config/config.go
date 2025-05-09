@@ -40,6 +40,8 @@ type ScannerConfig struct {
 	Recursive bool
 	// Interval specifies the scan interval (e.g., "5m").
 	Interval string
+	// BatchSize is the number of files to process in a batch.
+	BatchSize int
 }
 
 // ProcessorConfig holds the configuration for the processor.

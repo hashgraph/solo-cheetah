@@ -233,5 +233,5 @@ func (w *Walker) End() {
 		_ = f.Close() // Ignore errors during cleanup
 	}
 
-	w.opened = nil
+	w.opened = make(map[string]*os.File)
 }

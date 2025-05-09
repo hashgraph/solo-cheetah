@@ -62,6 +62,6 @@ func initConfig() {
 }
 
 func startProfiling(ctx context.Context) error {
-	statsConf := *config.Get().Stats
-	return sniff.Start(ctx, statsConf)
+	profilingConf := *config.Get().Profiling
+	return sniff.Start(ctx, profilingConf)
 }
