@@ -6,7 +6,7 @@ log:
   maxSize: 1
   maxBackups: 10
   maxAge: 30
-stats:
+profiling:
     enabled: true
     interval: 5s
     directory: /app/stats
@@ -28,7 +28,7 @@ pipelines:
         limit: 5
       storage:
         s3:
-          enabled: false
+          enabled: true
           bucket: cheetah
           region: us-east-1
           prefix: streams/record-streams
@@ -46,7 +46,7 @@ pipelines:
           secretKey: GCS_SECRET_KEY # use this env variable
           useSsl: true
         localDir: # not needed, but can be used to store the file locally if needed
-          enabled: true
+          enabled: false
           path: /app/data/backup/recordStreams
           mode: 0755
         remoteHost: # not needed, but can be used to store the file remotely if needed

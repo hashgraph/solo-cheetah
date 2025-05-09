@@ -15,7 +15,7 @@ type Config struct {
 	// Pipelines is a list of pipeline configurations.
 	Pipelines []*PipelineConfig
 	// Stats contains the statistics configuration.
-	Stats *sniff.StatsConfig
+	Profiling *sniff.ProfilingConfig
 }
 
 // PipelineConfig holds the configuration for a single pipeline.
@@ -125,7 +125,7 @@ var config = Config{
 		FileLogging:    false,
 	},
 	Pipelines: []*PipelineConfig{},
-	Stats: &sniff.StatsConfig{
+	Profiling: &sniff.ProfilingConfig{
 		Enabled: false,
 	},
 }
@@ -208,4 +208,8 @@ func overrideWithEnvVars() {
 //   - The global configuration.
 func Get() Config {
 	return config
+}
+
+func Set(c *Config) {
+	config = *c
 }

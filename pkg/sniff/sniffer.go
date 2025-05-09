@@ -11,60 +11,102 @@ import (
 	"os"
 	"path"
 	"runtime"
+	"sync"
 	"time"
 )
 
-// Sniffer is a struct that holds the configuration and state for the stats sniffer.
-var sniffer *Sniffer
+var (
+	sniffer     *Sniffer
+	snifferOnce sync.Once
+)
 
 type Sniffer struct {
-	opts             *StatsConfig
+	opts             *ProfilingConfig
 	nextRotationHour *time.Time
+	done             chan struct{}
+	lastSnapshot     *Stats
 }
 
-type MemStats struct {
-	AllocMiB      uint64 `json:"alloc_mib"`
-	TotalAllocMiB uint64 `json:"total_alloc_mib"`
-	SysMiB        uint64 `json:"sys_mib"`
-	NumGC         uint32 `json:"num_gc"`
+func New(opts ProfilingConfig) *Sniffer {
+	return &Sniffer{
+		opts:             &opts,
+		nextRotationHour: nil,
+		done:             make(chan struct{}),
+	}
 }
 
-type CPUStats struct {
-	NumGoroutines int   `json:"num_goroutines"`
-	NumCPU        int   `json:"num_cpu"`
-	NumCgoCalls   int64 `json:"num_cgo_calls"`
+// Start initializes and starts the global sniffer.
+func Start(ctx context.Context, opts ProfilingConfig) error {
+	var startErr error
+
+	snifferOnce.Do(func() {
+		sniffer = New(opts)
+		startErr = sniffer.Start(ctx)
+	})
+
+	return startErr
 }
 
-type StatsConfig struct {
-	Enabled      bool
-	Interval     string
-	Directory    string
-	EnableServer bool
-	// ServerHost is the Host for the pprof server.
-	ServerHost string
-	// ServerPort is the port for the pprof server.
-	ServerPort int
-	// MaxSize is the maximum size (in MB) of a stats file before it is rolled.
-	MaxSize int64
+// Stop stops the global sniffer if it is running.
+func Stop() {
+	if sniffer != nil {
+		sniffer.Stop()
+		sniffer = nil
+	}
 }
 
-func (s *Sniffer) start(ctx context.Context) error {
+// Get returns the global sniffer instance.
+func Get() *Sniffer {
+	return sniffer
+}
+
+func (s *Sniffer) Start(ctx context.Context) error {
 	if !s.opts.Enabled {
 		return nil
 	}
 
+	now := time.Now()
+	if s.nextRotationHour == nil {
+		nextRotation := now.Truncate(time.Hour).Add(time.Hour)
+		s.nextRotationHour = &nextRotation
+	}
+
 	if s.opts.EnableServer {
-		if err := s.startServerPprof(ctx); err != nil {
+		if err := s.startServer(); err != nil {
 			return err
 		}
 	}
 
-	return s.captureStats(ctx)
+	go func() {
+		<-ctx.Done()
+		logx.As().Info().Msg("Context canceled, stopping stats capture...")
+		s.Stop()
+	}()
+
+	return s.captureStats()
 }
 
-func (s *Sniffer) startServerPprof(ctx context.Context) error {
+func (s *Sniffer) Stop() {
+	if s.done != nil {
+		close(s.done)
+		s.done = nil
+	}
+}
+
+func (s *Sniffer) startServer() error {
 	serverURL := fmt.Sprintf("%s:%d", s.opts.ServerHost, s.opts.ServerPort)
 	server := &http.Server{Addr: serverURL}
+
+	http.HandleFunc("/v1/stats", func(w http.ResponseWriter, r *http.Request) {
+		if s.lastSnapshot == nil {
+			http.Error(w, "Stats not available", http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(s.lastSnapshot); err != nil {
+			http.Error(w, "Failed to encode stats", http.StatusInternalServerError)
+		}
+	})
 
 	go func() {
 		logx.As().Info().Msg(fmt.Sprintf("Starting pprof server on %s", serverURL))
@@ -73,10 +115,10 @@ func (s *Sniffer) startServerPprof(ctx context.Context) error {
 		}
 	}()
 
-	go func(s *http.Server) {
-		<-ctx.Done()
+	go func(sv *http.Server) {
+		<-s.done
 		logx.As().Info().Msg("Shutting down pprof server...")
-		if err := s.Shutdown(context.Background()); err != nil {
+		if err := sv.Shutdown(context.Background()); err != nil {
 			logx.As().Error().Err(err).Msg("Failed to shut down pprof server")
 		}
 	}(server)
@@ -84,73 +126,7 @@ func (s *Sniffer) startServerPprof(ctx context.Context) error {
 	return nil
 }
 
-func (s *Sniffer) writeStatsToFile(encoder *json.Encoder, memStats MemStats, cpuStats CPUStats) error {
-	data := struct {
-		Pid      int      `json:"pid"`
-		MemStats MemStats `json:"mem_stats"`
-		CPUStats CPUStats `json:"cpu_stats"`
-	}{
-		Pid:      logx.GetPid(),
-		MemStats: memStats,
-		CPUStats: cpuStats,
-	}
-
-	if err := encoder.Encode(data); err != nil {
-		return fmt.Errorf("failed to write stats to file: %w", err)
-	}
-	return nil
-}
-
-// rotateFileIfNeeded checks if the file needs to be rotated based on the size and time.
-func (s *Sniffer) rotateFileIfNeeded(f *os.File, encoder *json.Encoder, filePath string, maxSize int64) (*os.File, *json.Encoder, error) {
-	now := time.Now()
-
-	// Initialize next rotation hour if not set
-	if s.nextRotationHour == nil {
-		nextRotation := now.Truncate(time.Hour).Add(time.Hour)
-		s.nextRotationHour = &nextRotation
-	}
-
-	// Check if rotation is needed
-	if f == nil || now.After(*s.nextRotationHour) {
-		// Close the current file if open
-		if f != nil {
-			if err := f.Close(); err != nil {
-				return nil, nil, fmt.Errorf("failed to close current file: %w", err)
-			}
-		}
-
-		// Check file size and rotate if necessary
-		info, err := os.Stat(filePath)
-		if err == nil && info.Size() >= maxSize {
-			dir, fileName, ext := fsx.SplitFilePath(filePath)
-			backupFileName := fmt.Sprintf("%s-%s", fileName, now.Format("2006-01-02T15-04-05.204"))
-			backupPath := fsx.CombineFilePath(dir, backupFileName, ext)
-			if err := os.Rename(filePath, backupPath); err != nil {
-				return nil, nil, fmt.Errorf("failed to rotate file: %w", err)
-			}
-			logx.As().Info().Msg(fmt.Sprintf("Rotated stats file to %s", backupPath))
-		} else if err != nil && !os.IsNotExist(err) {
-			return nil, nil, fmt.Errorf("failed to stat file: %w", err)
-		}
-
-		// Create a new file
-		f, err = os.Create(filePath)
-		if err != nil {
-			return nil, nil, fmt.Errorf("failed to create new stats file: %w", err)
-		}
-
-		// Update the next rotation hour
-		nextRotation := now.Truncate(time.Hour).Add(time.Hour)
-		s.nextRotationHour = &nextRotation
-
-		return f, json.NewEncoder(f), nil
-	}
-
-	return f, encoder, nil
-}
-
-func (s *Sniffer) captureStats(ctx context.Context) error {
+func (s *Sniffer) captureStats() error {
 	if err := os.MkdirAll(s.opts.Directory, 0755); err != nil {
 		return fmt.Errorf("failed to create output directory: %w", err)
 	}
@@ -161,19 +137,15 @@ func (s *Sniffer) captureStats(ctx context.Context) error {
 	}
 
 	statsFile := path.Join(s.opts.Directory, "stats.json")
-	var m runtime.MemStats
-
 	var f *os.File
 	var encoder *json.Encoder
 	defer fsx.CloseFile(f)
 
-	maxFileSize := int64(s.opts.MaxSize) * 1024 // * 1024 // Convert MB to bytes
-
-	// start of the next hour
+	maxFileSize := int64(s.opts.MaxSize) * 1024 * 1024
 	go func() {
 		for {
 			select {
-			case <-ctx.Done():
+			case <-s.done:
 				return
 			default:
 				time.Sleep(interval)
@@ -184,21 +156,7 @@ func (s *Sniffer) captureStats(ctx context.Context) error {
 					continue
 				}
 
-				runtime.ReadMemStats(&m)
-
-				memStats := MemStats{
-					AllocMiB:      m.Alloc / 1024 / 1024,
-					TotalAllocMiB: m.TotalAlloc / 1024 / 1024,
-					SysMiB:        m.Sys / 1024 / 1024,
-					NumGC:         m.NumGC,
-				}
-
-				cpuStats := CPUStats{
-					NumGoroutines: runtime.NumGoroutine(),
-					NumCPU:        runtime.NumCPU(),
-					NumCgoCalls:   runtime.NumCgoCall(),
-				}
-
+				memStats, cpuStats := s.collectStats()
 				if err := s.writeStatsToFile(encoder, memStats, cpuStats); err != nil {
 					logx.As().Error().Err(err).Msg("Failed to write stats")
 				}
@@ -220,15 +178,81 @@ func (s *Sniffer) captureStats(ctx context.Context) error {
 	return nil
 }
 
-// New creates a new Sniffer instance with the provided options.
-func New(opts StatsConfig) *Sniffer {
-	return &Sniffer{
-		opts:             &opts,
-		nextRotationHour: nil,
+func (s *Sniffer) rotateFileIfNeeded(f *os.File, encoder *json.Encoder, filePath string, maxSize int64) (*os.File, *json.Encoder, error) {
+	now := time.Now()
+
+	if f == nil || encoder == nil {
+		return s.createNewFile(filePath)
 	}
+
+	if now.After(*s.nextRotationHour) {
+		if err := f.Close(); err != nil {
+			return nil, nil, fmt.Errorf("failed to close current file: %w", err)
+		}
+
+		info, err := os.Stat(filePath)
+		if err != nil && !os.IsNotExist(err) {
+			return nil, nil, fmt.Errorf("failed to stat file: %w", err)
+		}
+
+		if info.Size() >= maxSize {
+			dir, fileName, ext := fsx.SplitFilePath(filePath)
+			backupFileName := fmt.Sprintf("%s-%s", fileName, now.Format("2006-01-02T15-04-05.204"))
+			backupPath := fsx.CombineFilePath(dir, backupFileName, ext)
+			if err := os.Rename(filePath, backupPath); err != nil {
+				return nil, nil, fmt.Errorf("failed to rotate file: %w", err)
+			}
+			logx.As().Info().Msg(fmt.Sprintf("Rotated stats file to %s", backupPath))
+		}
+
+		return s.createNewFile(filePath)
+	}
+
+	return f, encoder, nil
 }
 
-func Start(ctx context.Context, opts StatsConfig) error {
-	sniffer = New(opts)
-	return sniffer.start(ctx)
+func (s *Sniffer) createNewFile(filePath string) (*os.File, *json.Encoder, error) {
+	f, err := os.Create(filePath)
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create new stats file: %w", err)
+	}
+
+	nextRotation := time.Now().Truncate(time.Hour).Add(time.Hour)
+	s.nextRotationHour = &nextRotation
+
+	return f, json.NewEncoder(f), nil
+}
+
+func (s *Sniffer) collectStats() (*MemStats, *CPUStats) {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+
+	memStats := &MemStats{
+		AllocMiB:      m.Alloc / 1024 / 1024,
+		TotalAllocMiB: m.TotalAlloc / 1024 / 1024,
+		SysMiB:        m.Sys / 1024 / 1024,
+		NumGC:         m.NumGC,
+	}
+
+	cpuStats := &CPUStats{
+		NumGoroutines: runtime.NumGoroutine(),
+		NumCPU:        runtime.NumCPU(),
+		NumCgoCalls:   runtime.NumCgoCall(),
+	}
+
+	return memStats, cpuStats
+}
+
+func (s *Sniffer) writeStatsToFile(encoder *json.Encoder, memStats *MemStats, cpuStats *CPUStats) error {
+	s.lastSnapshot = &Stats{
+		Pid:       logx.GetPid(),
+		Timestamp: time.Now().Format(time.RFC3339Nano),
+		MemStats:  memStats,
+		CPUStats:  cpuStats,
+	}
+
+	if err := encoder.Encode(s.lastSnapshot); err != nil {
+		return fmt.Errorf("failed to write stats to file: %w", err)
+	}
+	return nil
 }

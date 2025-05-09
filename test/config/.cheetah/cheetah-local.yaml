@@ -6,7 +6,7 @@ log:
   maxSize: 100 # in MB
   maxBackups: 10
   maxAge: 30
-stats:
+profiling:
     enabled: true
     interval: 5s
     directory: test/stats
@@ -14,6 +14,9 @@ stats:
     serverHost: localhost
     serverPort: 6060
     maxSize: 100 # in MB
+#metrics: # TODO
+#    enabled: true
+#    interval: 5s
 pipelines:
   - name: record-stream-uploader
     scanner:
@@ -28,7 +31,7 @@ pipelines:
         limit: 5
       storage:
         s3:
-          enabled: false
+          enabled: true
           bucket: cheetah
           region: us-east-1
           prefix: streams/record-streams
@@ -46,7 +49,7 @@ pipelines:
           secretKey: GCS_SECRET_KEY # use this env variable
           useSsl: true
         localDir: # not needed, but can be used to store the file locally if needed
-          enabled: true
+          enabled: false
           path: /tmp/solo-cheetah/data/backup/recordStreams
           mode: 0755
         remoteHost: # not needed, but can be used to store the file remotely if needed
