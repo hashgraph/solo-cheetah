@@ -192,8 +192,16 @@ func newS3Handler(id string, storageType string, bucketConfig config.BucketConfi
 		bucketExists: make(map[string]bool),
 	}
 
-	s3.handler.preSync = s3.ensureBucketExists
 	s3.handler.syncFile = s3.syncWithBucket
+
+	// create bucket so that multiple goroutines do not compete to create the bucket
+	if err := s3.ensureBucketExists(context.Background()); err != nil {
+		logx.As().Error().
+			Str("storage_type", storageType).
+			Err(err).
+			Msg("Failed to ensure bucket existence")
+		return nil, err
+	}
 
 	logx.As().Debug().
 		Str("id", s3.Info()).

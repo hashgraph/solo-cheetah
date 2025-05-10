@@ -103,8 +103,10 @@ func (h *handler) runParallel(ctx context.Context, markerFile string, candidateE
 		return nil, errors.New("invalid marker file or candidate extensions")
 	}
 
-	if err := h.preSync(ctx); err != nil {
-		return nil, fmt.Errorf("pre-sync validation failed: %w", err)
+	if h.preSync != nil {
+		if err := h.preSync(ctx); err != nil {
+			return nil, fmt.Errorf("pre-sync validation failed: %w", err)
+		}
 	}
 
 	dir, fileName, _ := fsx.SplitFilePath(markerFile)
