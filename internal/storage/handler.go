@@ -70,7 +70,7 @@ func (h *handler) Put(ctx context.Context, marker core.ScannerResult, stored cha
 	}
 
 	if err == nil {
-		log.Info().Str("marker", marker.Path).Msg(fmt.Sprintf("%s successfully handled the marker file", h.Type()))
+		log.Debug().Str("marker", marker.Path).Msg(fmt.Sprintf("%s successfully handled the marker file", h.Type()))
 	} else {
 		log.Error().Str("marker", marker.Path).Stack().Err(err).Msg(fmt.Sprintf("%s failed to handle file", h.Type()))
 	}

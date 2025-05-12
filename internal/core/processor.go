@@ -98,7 +98,7 @@ func (p *processor) upload(ctx context.Context, items <-chan ScannerResult) <-ch
 					Result: make(map[string]*StorageResult),
 				}
 
-				logx.As().Info().Str("marker", item.Path).Msg("Processor processing marker file")
+				logx.As().Debug().Str("marker", item.Path).Msg("Processor processing marker file")
 
 				// parallel upload
 				var wg sync.WaitGroup

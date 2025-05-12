@@ -61,7 +61,7 @@ func runUpload(ctx context.Context) {
 		// Prepare processors
 		processors, err := prepareProcessors(pipeline)
 		if err != nil {
-			logx.As().Error().Err(err).Msg("Failed to prepare processors")
+			logx.As().Error().Err(err).Str("pipeline", pipeline.Name).Msg("Failed to prepare processor dependencies")
 			return
 		}
 
@@ -82,7 +82,7 @@ func runUpload(ctx context.Context) {
 	// we run in separate goroutine to avoid blocking the main thread that waits for OS signals to terminate
 	go func() {
 		wg.Wait()
-		logx.As().Info().Msg("All pipelines are stopped")
+		logx.As().Info().Msg("All pipelines have stopped")
 		cancelFunc()
 	}()
 
@@ -92,7 +92,7 @@ func runUpload(ctx context.Context) {
 
 	select {
 	case <-sigCh:
-		logx.As().Info().Msg("Received exit signal, stopping pipelines...")
+		logx.As().Debug().Msg("Received exit signal, stopping pipelines...")
 		cancelFunc()
 	case <-ctx.Done():
 	}
@@ -166,9 +166,7 @@ func startPipeline(ctx context.Context, c *config.PipelineConfig,
 		return fmt.Errorf("error parsing watch interval: %w", err)
 	}
 
-	logx.As().Info().
-		Str("pipeline", c.Name).
-		Msg("Pipeline started")
+	logx.As().Info().Str("pipeline", c.Name).Msg("Pipeline started")
 
 	for {
 		ech := make(chan error, 1) // Shared error channel for the pipeline, it is closed after all processors are done
@@ -224,7 +222,7 @@ func startPipeline(ctx context.Context, c *config.PipelineConfig,
 			}
 
 			if flagPoll == false {
-				logx.As().Info().Str("pipeline", c.Name).Msg("Polling is disabled, exiting pipeline...")
+				logx.As().Debug().Str("pipeline", c.Name).Msg("Polling is disabled, exiting pipeline...")
 				return nil
 			}
 

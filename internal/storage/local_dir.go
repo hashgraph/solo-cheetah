@@ -27,7 +27,7 @@ func (d *localDirectoryHandler) ensureDirExists(ctx context.Context) error {
 		return nil
 	}
 
-	logx.As().Info().
+	logx.As().Debug().
 		Str("storage_type", d.Type()).
 		Str("path", d.dirConfig.Path).
 		Msg("Directory does not exist, creating it")
@@ -41,7 +41,7 @@ func (d *localDirectoryHandler) ensureDirExists(ctx context.Context) error {
 		return fmt.Errorf("failed to create directory: %w", err)
 	}
 
-	logx.As().Info().
+	logx.As().Debug().
 		Str("storage_type", d.Type()).
 		Str("path", d.dirConfig.Path).
 		Msg("Directory created successfully")
@@ -82,7 +82,7 @@ func (d *localDirectoryHandler) syncWithDir(ctx context.Context, src string, des
 		}
 
 		if localChecksum == remoteChecksum {
-			logx.As().Info().
+			logx.As().Debug().
 				Str("src", src).
 				Str("dest", destPath).
 				Str("md5", remoteChecksum).
@@ -92,7 +92,7 @@ func (d *localDirectoryHandler) syncWithDir(ctx context.Context, src string, des
 		}
 	}
 
-	logx.As().Info().
+	logx.As().Debug().
 		Str("src", src).
 		Str("dest", destPath).
 		Str("checksum", localChecksum).
@@ -108,7 +108,7 @@ func (d *localDirectoryHandler) syncWithDir(ctx context.Context, src string, des
 		return nil, fmt.Errorf("failed to copy file: %w", err)
 	}
 
-	logx.As().Info().
+	logx.As().Debug().
 		Str("src", src).
 		Str("dest", destPath).
 		Str("checksum", localChecksum).

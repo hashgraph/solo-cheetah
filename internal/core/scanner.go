@@ -82,7 +82,7 @@ func (s *scanner) Scan(ctx context.Context, path string, ech chan<- error) <-cha
 
 			select {
 			case items <- ScannerResult{Path: path, Info: info}:
-				logx.As().Info().
+				logx.As().Debug().
 					Str("marker", path).
 					Str("scanner", s.Info()).
 					Msg("Scanner added marker file to the queue")

@@ -36,16 +36,11 @@ func (s *s3Handler) ensureBucketExists(ctx context.Context) error {
 
 	exists, err := s.client.BucketExists(ctx, s.bucketConfig.Bucket)
 	if err != nil {
-		logx.As().Error().
-			Str("storage_type", s.Type()).
-			Str("bucket", s.bucketConfig.Bucket).
-			Err(err).
-			Msg("Failed to check bucket existence")
 		return fmt.Errorf("failed to check if bucket exists: %w", err)
 	}
 
 	if !exists {
-		logx.As().Info().
+		logx.As().Debug().
 			Str("storage_type", s.Type()).
 			Str("bucket", s.bucketConfig.Bucket).
 			Msg("Bucket does not exist, creating it")
@@ -57,7 +52,7 @@ func (s *s3Handler) ensureBucketExists(ctx context.Context) error {
 				Msg("Failed to create bucket")
 			return fmt.Errorf("failed to create bucket: %w", err)
 		}
-		logx.As().Info().
+		logx.As().Debug().
 			Str("storage_type", s.Type()).
 			Str("bucket", s.bucketConfig.Bucket).
 			Msg("Bucket created successfully")
@@ -86,7 +81,7 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 
 	attr, err := s.client.StatObject(ctx, s.bucketConfig.Bucket, objectName, minio.StatObjectOptions{})
 	if err == nil && localChecksum == attr.ETag {
-		logx.As().Info().
+		logx.As().Debug().
 			Str("src", src).
 			Str("object", objectName).
 			Str("md5", attr.ETag).
@@ -103,7 +98,7 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 		}, nil
 	}
 
-	logx.As().Info().
+	logx.As().Debug().
 		Str("src", src).
 		Str("object", objectName).
 		Str("bucket", s.bucketConfig.Bucket).
@@ -133,7 +128,7 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 		return nil, fmt.Errorf("checksum mismatch after upload: expected %s, got %s", localChecksum, info.ETag)
 	}
 
-	logx.As().Info().
+	logx.As().Debug().
 		Str("src", src).
 		Str("object", objectName).
 		Str("md5", info.ETag).
@@ -196,10 +191,6 @@ func newS3Handler(id string, storageType string, bucketConfig config.BucketConfi
 
 	// create bucket so that multiple goroutines do not compete to create the bucket
 	if err := s3.ensureBucketExists(context.Background()); err != nil {
-		logx.As().Error().
-			Str("storage_type", storageType).
-			Err(err).
-			Msg("Failed to ensure bucket existence")
 		return nil, err
 	}
 

@@ -79,7 +79,7 @@ func (s *Sniffer) Start(ctx context.Context) error {
 
 	go func() {
 		<-ctx.Done()
-		logx.As().Info().Msg("Context canceled, stopping stats capture...")
+		logx.As().Debug().Msg("Context canceled, stopping stats capture...")
 		s.Stop()
 	}()
 
