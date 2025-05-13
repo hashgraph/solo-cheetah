@@ -61,7 +61,7 @@ jobs:
           go-version: ${{ inputs.go-version }}
 
       - name: Run Unit Tests
-        run: task test
+        run: task test:unit
 
       - name: Unit Test Report
         if: ${{ always() }}
