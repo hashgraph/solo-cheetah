@@ -39,7 +39,17 @@ This will compile the project and generate the executable in the `bin/` director
 ## Running the Project
 To run the project, use the following commands:
 
-1. Set environment variables:
+1. Setup MinIO (in separate terminal):
+```bash 
+docker run --rm -p 9000:9000 -p 9001:9001 --name minio \
+  -e "MINIO_ROOT_USER=solo-cheetah" \
+  -e "MINIO_ROOT_PASSWORD=changeme" \
+  minio/minio server /data --console-address ":9001"
+```
+This will start a MinIO server on `localhost:9000` and the console on `localhost:9001`.
+You can access the MinIO console at `http://localhost:9001` using the credentials.
+
+2. Set environment variables:
    ```bash
    export S3_ACCESS_KEY=solo-cheetah # Set your S3 access key
    export S3_SECRET_KEY=changeme     # Set your S3 secret key
@@ -47,7 +57,7 @@ To run the project, use the following commands:
    export GCS_SECRET_KEY=changeme     # Set your GCS secret key
    ```
 
-2. Run the Docker container:
+3. Run the Docker container:
    ```bash
    task run:image
    ```
