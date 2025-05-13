@@ -34,12 +34,7 @@ defaults:
     shell: bash
 
 permissions:
-  id-token: write
   contents: read
-  actions: read
-  pull-requests: write
-  checks: write
-  statuses: write
 
 jobs:
   unit-test:
@@ -69,4 +64,8 @@ jobs:
         run: task test
 
       - name: Unit Test Report
-        run: cat unit-test-report.md >> "${GITHUB_OUTPUT}"
+        if: ${{ always() }}
+        run: |
+          if [[ -f unit-test-report.md ]]; then
+            cat unit-test-report.md >> "${GITHUB_OUTPUT}"
+          fi
