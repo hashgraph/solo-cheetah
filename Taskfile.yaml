@@ -22,7 +22,7 @@ tasks:
 
   lint:check:
     cmds:
-      - "R=$(go fmt ./...) && if [[ -n \"$R\" ]]; then echo \"go fmt failed\"; exit 1; fi"
+      - "R=$(go fmt ./...) && if [[ -n \"$R\" ]]; then echo \"The following files require formatting:\"; echo \"$R\"; exit 1; fi"
 
   build:
     deps:
