@@ -3,7 +3,8 @@ silent: false
 vars:
   GoVersion: 1.22.1
   OutputName: "cheetah-$GOOS-$GOARCH$BINARY_FILE_EXT"
-  BuildCommand: "go build -o build/cheetah-$GOOS-$GOARCH$BINARY_FILE_EXT ./cmd/cheetah"
+  LinkerFlags: "-w -s"
+  BuildCommand: "go build -ldflags='{{.LinkerFlags}}' -o build/cheetah-$GOOS-$GOARCH$BINARY_FILE_EXT ./cmd/cheetah"
 tasks:
   clean:
     cmds:
@@ -18,6 +19,10 @@ tasks:
   lint:
     cmds:
       - "go fmt -x ./..."
+
+  lint:check:
+    cmds:
+      - "R=$(go fmt ./...) && if [[ -n \"$R\" ]]; then echo \"go fmt failed\"; exit 1; fi"
 
   build:
     deps:
@@ -104,6 +109,13 @@ tasks:
   build:permissions:
     cmds:
       - "chmod +x build/*"
+
+  test:
+    deps:
+      - "build"
+    cmds:
+      - "go install github.com/becheran/go-testreport@latest"
+      - "go test -race -cover -json ./... | go-testreport -output unit-test-report.md"
 
   run:
     deps:
