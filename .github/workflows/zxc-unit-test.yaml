@@ -67,5 +67,5 @@ jobs:
         if: ${{ always() }}
         run: |
           if [[ -f unit-test-report.md ]]; then
-            cat unit-test-report.md >> "${GITHUB_OUTPUT}"
+            cat unit-test-report.md >> "${GITHUB_STEP_SUMMARY}"
           fi
