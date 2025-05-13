@@ -28,6 +28,8 @@ type PipelineConfig struct {
 	Scanner *ScannerConfig
 	// Processor contains the processor configuration.
 	Processor *ProcessorConfig
+	// StopOnError indicates whether to stop the pipeline on error. We can ignore errors with the hope that the next run will succeed.
+	StopOnError bool
 }
 
 // ScannerConfig holds the configuration for the scanner.

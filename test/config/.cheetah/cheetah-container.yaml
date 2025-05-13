@@ -16,6 +16,7 @@ profiling:
     maxSize: 100 # in MB
 pipelines:
   - name: record-stream-uploader
+    stopOnError: true
     scanner:
       path: /app/data/hgcapp/recordStreams
       pattern: ".rcd_sig"
@@ -51,6 +52,7 @@ pipelines:
           path: /app/data/backup/recordStreams
           mode: 0755
   - name: events-stream-uploader
+    stopOnError: true
     scanner:
       path: /app/data/hgcapp/eventsStreams
       pattern: ".evts_sig"

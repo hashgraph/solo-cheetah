@@ -19,6 +19,7 @@ profiling:
 #    interval: 5s
 pipelines:
   - name: record-stream-uploader
+    stopOnError: true
     scanner:
       path: /tmp/solo-cheetah/data/hgcapp/recordStreams
       pattern: ".rcd_sig"
@@ -54,6 +55,7 @@ pipelines:
           path: /tmp/solo-cheetah/data/backup/recordStreams
           mode: 0755
   - name: events-stream-uploader
+    stopOnError: true
     scanner:
       path: test/data/hgcapp/eventsStreams
       pattern: ".evts_sig"

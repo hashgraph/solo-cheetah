@@ -207,8 +207,8 @@ func startPipeline(ctx context.Context, c *config.PipelineConfig,
 				}
 			}
 
-			if errorFound == true {
-				return fmt.Errorf("pipeline '%s' encountered errors", c.Name)
+			if errorFound == true && c.StopOnError {
+				return fmt.Errorf("pipeline '%s' encountered error", c.Name)
 			}
 
 			if flagPoll == false {
