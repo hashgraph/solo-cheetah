@@ -50,13 +50,6 @@ pipelines:
           enabled: false
           path: /app/data/backup/recordStreams
           mode: 0755
-        remoteHost: # not needed, but can be used to store the file remotely if needed
-          enabled: false
-          host: "my-remote-vm"
-          port: 22
-          path: /opt/hgcapp/backup/recordStreams
-          username: "cheetah"
-          password: REMOTE_HOST_PASSWORD # use this env variable
   - name: events-stream-uploader
     scanner:
       path: /app/data/hgcapp/eventsStreams
@@ -91,10 +84,3 @@ pipelines:
           enabled: true
           path: /app/data/backup/eventsStreams
           mode: 0755
-        remoteHost: # not needed, but can be used to store the file remotely if needed
-          enabled: false
-          host: "my-remote-vm"
-          port: 22
-          path: /opt/hgcapp/backup/eventsStreams
-          username: "cheetah"
-          password: REMOTE_HOST_PASSWORD # use this env variable

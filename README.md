@@ -4,7 +4,7 @@
 
 ## Features
 - File scanning with customizable patterns.
-- S3, GCS, Local directory, and remote host storage support.
+- S3, GCS, Local directory as storage support.
 - Configurable pipelines for scanning and processing.
 - Graceful shutdown handling.
 - Pluggable storage backends.
@@ -108,17 +108,10 @@ pipelines:
           accessKey: GCS_ACCESS_KEY # use this env variable
           secretKey: GCS_SECRET_KEY # use this env variable
           useSsl: true
-        localDir: # not needed, but can be used to store the file locally (e.g., for testing)
+        localDir: # not needed, used for dev/testing
           enabled: false
           path: /app/data/backup/recordStreams
           mode: 0755
-        remoteHost: # not needed, but can be used to store the file remotely
-          enabled: false
-          host: "my-remote-vm"
-          port: 22
-          path: /opt/hgcapp/backup/recordStreams
-          username: "cheetah"
-          password: REMOTE_HOST_PASSWORD # use this env variable
 ```
 
 ### Storage Configuration
@@ -176,23 +169,6 @@ localDir:
 - **enabled**: Whether to enable local directory storage.
 - **path**: The local directory path where files will be stored.
 - **mode**: Directory permissions (e.g., `0755`).
-
-#### 4. **Remote Host**
-```yaml
-remoteHost:
-  enabled: false
-  host: "my-remote-vm"
-  port: 22
-  path: /opt/hgcapp/backup/recordStreams
-  username: "cheetah"
-  password: REMOTE_HOST_PASSWORD # use this env variable
-```
-- **enabled**: Whether to enable remote host storage.
-- **host**: The remote host address.
-- **port**: The SSH port for the remote host.
-- **path**: The directory path on the remote host.
-- **username**: The username for SSH authentication.
-- **password**: Environment variable for the SSH password.
 
 ---
 

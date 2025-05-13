@@ -68,8 +68,6 @@ type StorageConfig struct {
 	S3 *BucketConfig
 	// GCS contains the Google Cloud Storage bucket configuration.
 	GCS *BucketConfig
-	// RemoteHost contains the remote host configuration.
-	RemoteHost *RemoteHostConfig
 	// LocalDir contains the local directory configuration.
 	LocalDir *LocalDirConfig
 }
@@ -92,22 +90,6 @@ type BucketConfig struct {
 	SecretKey string
 	// UseSSL enables SSL for the bucket connection.
 	UseSSL bool
-}
-
-// RemoteHostConfig holds the configuration for a remote host.
-type RemoteHostConfig struct {
-	// Enabled indicates whether the remote host is enabled.
-	Enabled bool
-	// Host is the hostname or IP address of the remote host.
-	Host string
-	// Port is the port number of the remote host.
-	Port int
-	// Path is the path on the remote host.
-	Path string
-	// Username is the username for authentication.
-	Username string
-	// Password is the password for authentication.
-	Password string
 }
 
 // LocalDirConfig holds the configuration for a local directory.
@@ -176,9 +158,6 @@ func initializeNestedStructs() {
 		}
 		if pipeline.Processor.Storage.GCS == nil {
 			pipeline.Processor.Storage.GCS = &BucketConfig{}
-		}
-		if pipeline.Processor.Storage.RemoteHost == nil {
-			pipeline.Processor.Storage.RemoteHost = &RemoteHostConfig{}
 		}
 		if pipeline.Processor.Storage.LocalDir == nil {
 			pipeline.Processor.Storage.LocalDir = &LocalDirConfig{}

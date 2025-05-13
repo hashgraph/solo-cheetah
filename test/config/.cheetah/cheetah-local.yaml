@@ -49,17 +49,10 @@ pipelines:
           accessKey: GCS_ACCESS_KEY # use this env variable
           secretKey: GCS_SECRET_KEY # use this env variable
           useSsl: true
-        localDir: # not needed, but can be used to store the file locally if needed
+        localDir: # not needed, it is used for dev/testing
           enabled: false
           path: /tmp/solo-cheetah/data/backup/recordStreams
           mode: 0755
-        remoteHost: # not needed, but can be used to store the file remotely if needed
-          enabled: false
-          host: "my-remote-vm"
-          port: 22
-          path: /opt/hgcapp/backup/recordStreams
-          username: "cheetah"
-          password: REMOTE_HOST_PASSWORD # use this env variable
   - name: events-stream-uploader
     scanner:
       path: test/data/hgcapp/eventsStreams
@@ -90,14 +83,7 @@ pipelines:
           accessKey: GCS_ACCESS_KEY # use this env variable
           secretKey: GCS_SECRET_KEY # use this env variable
           useSsl: true
-        localDir: # not needed, but can be used to store the file locally if needed
+        localDir: # not needed, it is used for dev/testing
           enabled: true
           path: test/data/backup/eventsStreams
           mode: 0755
-        remoteHost: # not needed, but can be used to store the file remotely if needed
-          enabled: false
-          host: "my-remote-vm"
-          port: 22
-          path: /opt/hgcapp/backup/eventsStreams
-          username: "cheetah"
-          password: REMOTE_HOST_PASSWORD # use this env variable

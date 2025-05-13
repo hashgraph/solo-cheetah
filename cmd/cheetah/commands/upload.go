@@ -116,16 +116,6 @@ func prepareProcessors(pc *config.PipelineConfig) ([]core.Processor, error) {
 			storages = append(storages, localDir)
 		}
 
-		if pc.Processor.Storage.RemoteHost.Enabled {
-			remoteHost, err := storage.NewRemoteHost(fmt.Sprintf("host-%d-%s", i, pc.Name),
-				*pc.Processor.Storage.RemoteHost, *pc.Processor.Retry)
-			if err != nil {
-				return nil, fmt.Errorf("failed to create RemoteHost storage: %w", err)
-			}
-
-			storages = append(storages, remoteHost)
-		}
-
 		if pc.Processor.Storage.S3.Enabled {
 			s3, err := storage.NewS3(fmt.Sprintf("s3-%d-%s", i, pc.Name),
 				*pc.Processor.Storage.S3, *pc.Processor.Retry, pc.Processor.FileExtensions)
