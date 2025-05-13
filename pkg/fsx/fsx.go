@@ -14,7 +14,9 @@ import (
 
 func PathExists(filePath string) (os.FileInfo, bool) {
 	s, err := os.Stat(filePath)
-	if err != nil && errors.Is(err, os.ErrNotExist) {return s, false}
+	if err != nil && errors.Is(err, os.ErrNotExist) {
+		return s, false
+	}
 
 	return s, true
 }

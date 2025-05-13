@@ -11,7 +11,7 @@ tasks:
       - "rm -rf build"
       - "rm -f unit-test-report.md"
       - "mkdir -p build"
-      - "go clean"
+      - "go clean -cache -testcache"
 
   vendor:
     cmds:
@@ -23,7 +23,7 @@ tasks:
 
   lint:check:
     cmds:
-      - "R=$(go fmt ./...) && if [[ -n \"$R\" ]]; then echo \"The following files require formatting:\"; echo; echo \"$R\"; echo; exit 1; fi"
+      - "R=$(go fmt ./...) && if [[ -n \"$R\" ]]; then echo \"The following files require formatting:\"; echo \"$R\"; exit 1; fi"
 
   build:
     deps:
