@@ -30,6 +30,6 @@ for b in $(seq 1 $BATCHES); do
     dd if=/dev/urandom of="${TARGET_DIR}/${file}" bs=1K count=${FILE_SIZE_KB} status=none
     touch "${TARGET_DIR}/${marker}"
   done
-  echo "Generated $TOTAL files. Sleeping for ${DELAY}s..."
+  echo "Generated $TOTAL files [batch: $i/$BATCHES]. Sleeping for ${DELAY}s..."
   sleep $DELAY
 done

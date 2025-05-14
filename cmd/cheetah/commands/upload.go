@@ -82,7 +82,7 @@ func runUpload(ctx context.Context) {
 	// we run in separate goroutine to avoid blocking the main thread that waits for OS signals to terminate
 	go func() {
 		wg.Wait()
-		logx.As().Info().Msg("All pipelines have stopped")
+		logx.As().Info().Str("total_time", logx.ExecutionTime()).Msg("All pipelines have stopped")
 		cancelFunc()
 	}()
 
