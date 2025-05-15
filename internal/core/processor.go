@@ -190,11 +190,7 @@ func (p *processor) remove(ctx context.Context, stored <-chan ProcessorResult) <
 					continue // skip file removal if there was an error
 				}
 
-				var removalCandidates []string
-				dir, fileName, _ := fsx.SplitFilePath(resp.Path)
-				for _, ext := range p.fileExtensions {
-					removalCandidates = append(removalCandidates, fsx.CombineFilePath(dir, fileName, ext))
-				}
+				removalCandidates := p.prepareRemovalCandidates(resp)
 
 				logx.As().Info().
 					Str("marker", resp.Path).
@@ -208,7 +204,7 @@ func (p *processor) remove(ctx context.Context, stored <-chan ProcessorResult) <
 						if err != nil {
 							logx.As().
 								Err(err).
-								Str("path", pathToRemove).
+								Str("rootDir", pathToRemove).
 								Msg("Failed to remove file")
 							select {
 							case sch <- err:
@@ -222,6 +218,24 @@ func (p *processor) remove(ctx context.Context, stored <-chan ProcessorResult) <
 		}
 	}()
 	return sch
+}
+
+func (p *processor) prepareRemovalCandidates(resp ProcessorResult) []string {
+	uniqueCandidates := make(map[string]bool)
+	uniqueCandidates[resp.Path] = true
+
+	dir, fileName, _ := fsx.SplitFilePath(resp.Path)
+	for _, ext := range p.fileExtensions {
+		path := fsx.CombineFilePath(dir, fileName, ext)
+		uniqueCandidates[path] = true
+	}
+
+	var removalCandidates []string
+	for path := range uniqueCandidates {
+		removalCandidates = append(removalCandidates, path)
+	}
+
+	return removalCandidates
 }
 
 func NewProcessor(id string, storages []Storage, fileExtensions []string) (Processor, error) {

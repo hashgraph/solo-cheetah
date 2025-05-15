@@ -22,6 +22,7 @@ func TestInitialize(t *testing.T) {
 	assert.NotEmpty(t, config.Pipelines[0].Processor.Storage.S3.AccessKey)
 	assert.Equal(t, config.Pipelines[0].Processor.Storage.S3.AccessKey, "test")
 	assert.Equal(t, "Debug", config.Log.Level)
+	assert.NotEmpty(t, config.Pipelines[0].Scanner.RootDir)
 
 	// Test with an invalid home directory
 	err = Initialize("/invalid/path")

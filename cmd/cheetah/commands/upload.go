@@ -52,7 +52,7 @@ func runUpload(ctx context.Context) {
 	for _, pipeline := range config.Get().Pipelines {
 		// Create scanner
 		scanner, err := core.NewScanner(fmt.Sprintf("scanner-%s", pipeline.Name),
-			pipeline.Scanner.Path, pipeline.Scanner.Pattern, pipeline.Scanner.BatchSize)
+			pipeline.Scanner.RootDir, pipeline.Scanner.Pattern, pipeline.Scanner.BatchSize)
 		if err != nil {
 			logx.As().Error().Err(err).Msg("Failed to create scanner")
 			return
@@ -108,7 +108,7 @@ func prepareProcessors(pc *config.PipelineConfig) ([]core.Processor, error) {
 
 		if pc.Processor.Storage.LocalDir.Enabled {
 			localDir, err := storage.NewLocalDir(fmt.Sprintf("dir-%d-%s", i, pc.Name),
-				*pc.Processor.Storage.LocalDir, *pc.Processor.Retry, pc.Processor.FileExtensions)
+				*pc.Processor.Storage.LocalDir, *pc.Processor.Retry, pc.Scanner.RootDir, pc.Processor.FileExtensions)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create LocalDir storage: %w", err)
 			}
@@ -118,7 +118,7 @@ func prepareProcessors(pc *config.PipelineConfig) ([]core.Processor, error) {
 
 		if pc.Processor.Storage.S3.Enabled {
 			s3, err := storage.NewS3(fmt.Sprintf("s3-%d-%s", i, pc.Name),
-				*pc.Processor.Storage.S3, *pc.Processor.Retry, pc.Processor.FileExtensions)
+				*pc.Processor.Storage.S3, *pc.Processor.Retry, pc.Scanner.RootDir, pc.Processor.FileExtensions)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create S3 storage: %w", err)
 			}
@@ -128,7 +128,7 @@ func prepareProcessors(pc *config.PipelineConfig) ([]core.Processor, error) {
 
 		if pc.Processor.Storage.GCS.Enabled {
 			gcs, err := storage.NewGCSWithS3(fmt.Sprintf("gcs-%d-%s", i, pc.Name),
-				*pc.Processor.Storage.GCS, *pc.Processor.Retry, pc.Processor.FileExtensions)
+				*pc.Processor.Storage.GCS, *pc.Processor.Retry, pc.Scanner.RootDir, pc.Processor.FileExtensions)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create GCS storage: %w", err)
 			}
@@ -156,7 +156,11 @@ func startPipeline(ctx context.Context, c *config.PipelineConfig,
 		return fmt.Errorf("error parsing watch interval: %w", err)
 	}
 
-	logx.As().Info().Str("pipeline", c.Name).Msg("Pipeline started")
+	logx.As().Info().
+		Str("pipeline", c.Name).
+		Str("root_dir", c.Scanner.RootDir).
+		Str("marker_pattern", c.Scanner.Pattern).
+		Msg("Pipeline started")
 
 	for {
 		ech := make(chan error, 1) // Shared error channel for the pipeline, it is closed after all processors are done
@@ -167,7 +171,7 @@ func startPipeline(ctx context.Context, c *config.PipelineConfig,
 			var pwg sync.WaitGroup
 
 			// Scan files
-			items := scanner.Scan(ctx, c.Scanner.Path, ech)
+			items := scanner.Scan(ctx, ech)
 
 			// Process files
 			for _, processor := range processors {

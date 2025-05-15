@@ -21,7 +21,7 @@ pipelines:
   - name: record-stream-uploader
     stopOnError: true
     scanner:
-      path: /tmp/solo-cheetah/data/hgcapp/recordStreams
+      rootDir: /tmp/solo-cheetah/data/hgcapp/recordStreams #/tmp/solo-cheetah/data/hgcapp/recordStreams
       pattern: ".rcd_sig"
       recursive: true
       interval: 100ms
@@ -57,7 +57,7 @@ pipelines:
   - name: events-stream-uploader
     stopOnError: true
     scanner:
-      path: test/data/hgcapp/eventsStreams
+      rootDir: test/data/hgcapp/eventsStreams
       pattern: ".evts_sig"
       recursive: true
       interval: 100ms
@@ -88,4 +88,40 @@ pipelines:
         localDir: # not needed, it is used for dev/testing
           enabled: true
           path: test/data/backup/eventsStreams
+          mode: 0755
+  - name: block-stream-uploader
+    stopOnError: true
+    scanner:
+      rootDir: /tmp/solo-cheetah/data/hgcapp/blockstreams
+      pattern: ".mf"
+      recursive: true
+      interval: 100ms
+      batchSize: 1000
+    processor: # each processor can upload to multiple storages concurrently or sequentially
+      maxProcessors: 20
+      fileExtensions: [ ".blk.gz" ]
+      retry:
+        limit: 5
+      storage:
+        s3:
+          enabled: true
+          bucket: cheetah
+          region: us-east-1
+          prefix: streams/block-streams
+          endpoint: localhost:9000
+          accessKey: S3_ACCESS_KEY # use this env variable
+          secretKey: S3_SECRET_KEY # use this env variable
+          useSsl: false
+        gcs:
+          enabled: false
+          bucket: lenin-test
+          region: us-east-1
+          prefix: cheetah/streams/block-streams
+          endpoint: storage.googleapis.com
+          accessKey: GCS_ACCESS_KEY # use this env variable
+          secretKey: GCS_SECRET_KEY # use this env variable
+          useSsl: true
+        localDir: # not needed, it is used for dev/testing
+          enabled: false
+          path: /tmp/solo-cheetah/data/backup/block-streams
           mode: 0755

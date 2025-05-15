@@ -90,7 +90,7 @@ pipelines:
   - name: record-stream-uploader
     scanner:
       path: /app/data/hgcapp/recordStreams
-      pattern: ".rcd_sig"
+      pattern: ".rcd_sig" # only specify marker file extension starting with dot (e.g., ".rcd_sig", ".mf", ".evts_sig")
       recursive: true
       interval: 100ms
       batchSize: 1000

@@ -26,7 +26,7 @@ func TestScan(t *testing.T) {
 	errCh := make(chan error, 1)
 
 	// Run the scanner
-	results := s.Scan(ctx, tempDir, errCh)
+	results := s.Scan(ctx, errCh)
 
 	// Verify the results
 	expectedFiles := []string{

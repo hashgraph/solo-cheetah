@@ -54,7 +54,7 @@ pipelines:
   - name: events-stream-uploader
     stopOnError: true
     scanner:
-      path: /app/data/hgcapp/eventsStreams
+      rootDir: /app/data/hgcapp/eventsStreams
       pattern: ".evts_sig"
       recursive: true
       interval: 100ms
