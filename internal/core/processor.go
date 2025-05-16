@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"os"
@@ -239,6 +240,15 @@ func (p *processor) prepareRemovalCandidates(resp ProcessorResult) []string {
 }
 
 func NewProcessor(id string, storages []Storage, fileExtensions []string) (Processor, error) {
+	// if pattern contains '*' or '?' in fileExtensions, it is not a supported pattern. We only allow extension like .rcd_sig without * or ?
+	if len(fileExtensions) > 0 {
+		for _, ext := range fileExtensions {
+			if !config.IsValidExtension(ext) {
+				return nil, fmt.Errorf("invalid file extension '%s'. use file extension without * or regex characters; i.e. '.rcd.gz'", ext)
+			}
+		}
+	}
+
 	return &processor{
 		id:             id,
 		storages:       storages,

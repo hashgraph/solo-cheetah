@@ -29,3 +29,11 @@ func ValidateBucketConfig(bucketConfig BucketConfig) error {
 	}
 	return nil
 }
+
+func IsValidExtension(ext string) bool {
+	if len(ext) > 0 && ext[0] != '.' {
+		return false
+	}
+
+	return true
+}

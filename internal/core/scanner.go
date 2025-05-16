@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"fmt"
+	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"os"
@@ -133,6 +135,11 @@ func (s *scanner) Scan(ctx context.Context, ech chan<- error) <-chan ScannerResu
 //   - The scanner uses a Walker to traverse the directory tree.
 //   - The batchSize parameter controls how many directory entries are read in a single operation.
 func NewScanner(id string, rootDir string, pattern string, batchSize int) (Scanner, error) {
+	// if pattern contains '*' or '?', it is not a supported pattern. We only allow extension like .rcd_sig
+	if !config.IsValidExtension(pattern) {
+		return nil, fmt.Errorf("invalid file extension '%s'. use file extension without * or regex characters; i.e. '.rcd.gz'", pattern)
+	}
+
 	return &scanner{
 		id:      id,
 		rootDir: rootDir,
