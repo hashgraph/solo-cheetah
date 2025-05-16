@@ -205,7 +205,7 @@ func (p *processor) remove(ctx context.Context, stored <-chan ProcessorResult) <
 						if err != nil {
 							logx.As().
 								Err(err).
-								Str("rootDir", pathToRemove).
+								Str("path", pathToRemove).
 								Msg("Failed to remove file")
 							select {
 							case sch <- err:

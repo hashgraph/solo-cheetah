@@ -10,7 +10,7 @@ import (
 //
 // Methods:
 //   - Info: Returns a unique identifier or description of the scanner instance.
-//   - Scan: Scans a given rootDir and streams the results through a channel.
+//   - Scan: Scans a given directory and streams the results through a channel.
 //     Errors encountered during the scanning process are sent to an error channel.
 //
 // Notes:
@@ -29,8 +29,7 @@ type Scanner interface {
 //   - Info: The file information (os.FileInfo) associated with the scanned file.
 //
 // Notes:
-//   - This struct is used to communicate the details of a scanned file or directory.
-//   - The `RootDir` field provides the location of the scanned item, while the `Info` field contains metadata such as size, modification time, etc.
+//   - This struct is used to communicate the details of a matched file during scan.
 type ScannerResult struct {
 	Path string
 	Info os.FileInfo
@@ -56,7 +55,7 @@ type Processor interface {
 //
 // Fields:
 //   - Error: An error encountered during the processing of the file, if any.
-//   - Path: The rootDir of the file being processed.
+//   - Path: The path of the file being processed.
 //   - Result: A map where the key is the storage type (e.g., "S3", "Local") and the value is a pointer to the corresponding StorageResult.
 //
 // Notes:
@@ -89,8 +88,8 @@ type Storage interface {
 //
 // Fields:
 //   - Error: An error encountered during the storage operation, if any.
-//   - Src: The source rootDir of the file being stored.
-//   - Dest: The destination rootDir where the file was stored.
+//   - Src: The source directory of the file.
+//   - Dest: The destination directory of the file.
 //   - Type: The type of storage (e.g., "S3", "Local").
 //   - Handler: The identifier of the uploader used for the storage operation.
 //
@@ -108,8 +107,8 @@ type StorageResult struct {
 // UploadInfo represents metadata about a file upload operation.
 //
 // Fields:
-//   - Src: The source rootDir of the file being uploaded.
-//   - Dest: The destination rootDir where the file was uploaded.
+//   - Src: The source directory of the file being uploaded.
+//   - Dest: The destination directory where the file was uploaded.
 //   - ChecksumType: The type of checksum used (e.g., "md5").
 //   - Checksum: The checksum value of the uploaded file.
 //   - Size: The size of the uploaded file in bytes.

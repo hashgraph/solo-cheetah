@@ -21,7 +21,7 @@ pipelines:
   - name: record-stream-uploader
     stopOnError: true
     scanner:
-      rootDir: /test/data/hgcapp/recordStreams
+      directory: /test/data/hgcapp/recordStreams
       pattern: ".rcd_sig"
       recursive: true
       interval: 100ms

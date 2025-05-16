@@ -34,9 +34,9 @@ type PipelineConfig struct {
 
 // ScannerConfig holds the configuration for the scanner.
 type ScannerConfig struct {
-	// RootDir is the directory to scan.
-	RootDir string
-	// Pattern is the file pattern to match.
+	// Directory is the directory to scan.
+	Directory string
+	// Pattern is the file extension pattern to match.
 	Pattern string
 	// Recursive enables recursive scanning of directories.
 	Recursive bool

@@ -18,7 +18,7 @@ pipelines:
   - name: record-stream-uploader
     stopOnError: true
     scanner:
-      path: /app/data/hgcapp/recordStreams
+      directory: /app/data/hgcapp/recordStreams
       pattern: ".rcd_sig"
       recursive: true
       interval: 100ms
@@ -48,13 +48,13 @@ pipelines:
           secretKey: GCS_SECRET_KEY # use this env variable
           useSsl: true
         localDir: # not needed, but can be used to store the file locally if needed
-          enabled: false
+          enabled: true
           path: /app/data/backup/recordStreams
           mode: 0755
   - name: events-stream-uploader
     stopOnError: true
     scanner:
-      rootDir: /app/data/hgcapp/eventsStreams
+      directory: /app/data/hgcapp/eventsStreams
       pattern: ".evts_sig"
       recursive: true
       interval: 100ms

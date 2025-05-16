@@ -11,10 +11,10 @@ import (
 )
 
 type scanner struct {
-	id      string
-	rootDir string
-	pattern string
-	walker  *fsx.Walker
+	id        string
+	directory string
+	pattern   string
+	walker    *fsx.Walker
 }
 
 // Info returns a unique identifier for the scanner or processor instance.
@@ -28,7 +28,7 @@ func (s *scanner) Info() string {
 	return s.id
 }
 
-// Scan traverses the specified directory rootDir to find files matching the configured pattern.
+// Scan traverses the specified directory directory to find files matching the configured pattern.
 // It streams the results of the scan through a channel and sends any errors encountered to the provided error channel.
 //
 // Parameters:
@@ -52,20 +52,20 @@ func (s *scanner) Scan(ctx context.Context, ech chan<- error) <-chan ScannerResu
 	go func() {
 		defer s.walker.End()
 		defer close(items)
-		err := s.walker.Start(s.rootDir, func(path string, info os.FileInfo, err error) error {
+		err := s.walker.Start(s.directory, func(path string, info os.FileInfo, err error) error {
 			logx.As().Debug().Str("path", path).Msg("scanning path")
 
 			if err != nil {
 				if os.IsNotExist(err) {
 					logx.As().Warn().
-						Str("rootDir", path).
+						Str("path", path).
 						Str("scanner", s.Info()).
-						Msg("RootDir doesn't exists, skipping rootDir...")
+						Msg("Path doesn't exists, skipping path...")
 					return nil
 				}
 
 				logx.As().Err(err).
-					Str("rootDir", path).
+					Str("path", path).
 					Str("scanner", s.Info()).
 					Msg("Error in scanner")
 
@@ -85,7 +85,7 @@ func (s *scanner) Scan(ctx context.Context, ech chan<- error) <-chan ScannerResu
 			}
 
 			logx.As().Info().
-				Str("rootDir", path).
+				Str("path", path).
 				Str("scanner", s.Info()).
 				Str("ext", filepath.Ext(path)).
 				Str("pattern", s.pattern).
@@ -106,7 +106,7 @@ func (s *scanner) Scan(ctx context.Context, ech chan<- error) <-chan ScannerResu
 
 		if err != nil {
 			logx.As().Err(err).
-				Str("rootDir", s.rootDir).
+				Str("directory", s.directory).
 				Str("scanner", s.Info()).
 				Msg("Error in scanner")
 			select {
@@ -123,7 +123,7 @@ func (s *scanner) Scan(ctx context.Context, ech chan<- error) <-chan ScannerResu
 //
 // Parameters:
 //   - id: A unique identifier for the scanner instance.
-//   - rootDir: The root directory rootDir to scan.
+//   - directory: The root directory directory to scan.
 //   - pattern: The file extension pattern to match (e.g., ".txt").
 //   - batchSize: The maximum number of directory entries to read at once.
 //
@@ -141,9 +141,9 @@ func NewScanner(id string, rootDir string, pattern string, batchSize int) (Scann
 	}
 
 	return &scanner{
-		id:      id,
-		rootDir: rootDir,
-		pattern: pattern,
-		walker:  fsx.NewWalker(batchSize),
+		id:        id,
+		directory: rootDir,
+		pattern:   pattern,
+		walker:    fsx.NewWalker(batchSize),
 	}, nil
 }

@@ -21,7 +21,7 @@ pipelines:
   - name: record-stream-uploader
     stopOnError: true
     scanner:
-      rootDir: /tmp/solo-cheetah/data/hgcapp/recordStreams #/tmp/solo-cheetah/data/hgcapp/recordStreams
+      directory: /tmp/solo-cheetah/data/hgcapp/recordStreams #/tmp/solo-cheetah/data/hgcapp/recordStreams
       pattern: ".rcd_sig"
       recursive: true
       interval: 100ms
@@ -51,13 +51,13 @@ pipelines:
           secretKey: GCS_SECRET_KEY # use this env variable
           useSsl: true
         localDir: # not needed, it is used for dev/testing
-          enabled: false
+          enabled: true
           path: /tmp/solo-cheetah/data/backup/recordStreams
           mode: 0755
   - name: events-stream-uploader
     stopOnError: true
     scanner:
-      rootDir: test/data/hgcapp/eventsStreams
+      directory: test/data/hgcapp/eventsStreams
       pattern: ".evts_sig"
       recursive: true
       interval: 100ms
@@ -92,7 +92,7 @@ pipelines:
   - name: block-stream-uploader
     stopOnError: true
     scanner:
-      rootDir: /tmp/solo-cheetah/data/hgcapp/blockstreams
+      directory: /tmp/solo-cheetah/data/hgcapp/blockstreams
       pattern: ".mf"
       recursive: true
       interval: 100ms
