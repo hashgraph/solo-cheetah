@@ -189,6 +189,12 @@ tasks:
     deps:
       - "install:go:linux"
 
+  test:
+    cmds:
+        - "go test -v ./cmd/..."
+        - "go test -v ./internal/..."
+        - "go test -v ./pkg/..."
+
   install:go:linux:
     status:
       - "command -v go"
