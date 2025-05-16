@@ -7,7 +7,7 @@ import (
 	"golang.hedera.com/solo-cheetah/internal/core"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
-	"path"
+	"path/filepath"
 	"strings"
 	"sync"
 )
@@ -87,7 +87,7 @@ func (h *handler) Put(ctx context.Context, marker core.ScannerResult, stored cha
 
 func (h *handler) computeDestinationPath(srcDir string, fileName string, ext string) string {
 	subDirs := strings.TrimPrefix(srcDir, h.rootDir)
-	destDir := path.Join(h.pathPrefix, subDirs)
+	destDir := filepath.Join(h.pathPrefix, subDirs)
 	dest := fsx.CombineFilePath(destDir, fileName, ext)
 	return dest
 }

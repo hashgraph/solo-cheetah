@@ -60,7 +60,7 @@ tasks:
       - "mkdir -p {{.TempRecordStreamsDir}}"
       - "mkdir -p {{.TempEventsStreamsDir}}"
       - "time docker run -it \
-      -v $(PWD)/test/config:/app/config \ 
+      -v $(PWD)/test/config:/app/config \
       -v {{.TempDataDir}}:/app/data \
       -v {{.TempLogsDir}}:/app/logs \
       -v {{.TempStatsDir}}:/app/stats \
@@ -189,11 +189,6 @@ tasks:
     deps:
       - "install:go:linux"
 
-  test:
-    cmds:
-        - "go test -v ./cmd/..."
-        - "go test -v ./internal/..."
-        - "go test -v ./pkg/..."
 
   install:go:linux:
     status:
