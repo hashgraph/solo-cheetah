@@ -10,7 +10,7 @@ import (
 //
 // Methods:
 //   - Info: Returns a unique identifier or description of the scanner instance.
-//   - Scan: Scans a given rootDir (file or directory) and streams the results through a channel.
+//   - Scan: Scans a given rootDir and streams the results through a channel.
 //     Errors encountered during the scanning process are sent to an error channel.
 //
 // Notes:
