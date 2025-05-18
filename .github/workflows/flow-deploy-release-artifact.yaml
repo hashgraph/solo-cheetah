@@ -17,7 +17,7 @@ defaults:
 
 permissions:
   contents: read
-
+  Intentionally broken
 jobs:
   create-github-release:
     name: Github / Release
