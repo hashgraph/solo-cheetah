@@ -20,7 +20,7 @@
   ],
   "releaseRules": [
     {
-      "breaking": "true",
+      "breaking": true,
       "release": "minor"
     }
   ],

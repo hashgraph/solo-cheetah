@@ -1,4 +1,4 @@
-$commit = Git rev-parse HEAD
+$commit = git rev-parse HEAD
 
 $versionFile = Join-Path $PSScriptRoot "VERSION"
 $commitFile = Join-Path $PSScriptRoot "COMMIT"

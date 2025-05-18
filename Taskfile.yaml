@@ -190,9 +190,6 @@ tasks:
     env:
       GOOS: "{{coalesce .GOOS OS}}"
       GOARCH: "{{coalesce .GOARCH ARCH}}"
-    status:
-      - test -n "${CHEETAH_RELEASE_SIGN}" && exit 1
-    #      - test [ "${CHEETAH_RELEASE_SIGN}" -gt 0 || "${CHEETAH_RELEASE_SIGN}" == true ]
     cmds:
       - task: hash:cheetah
         vars:
