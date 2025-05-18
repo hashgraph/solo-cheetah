@@ -48,7 +48,7 @@
   ],
   "branches": [
     {
-      "name": "00014-release-ci-workflows"
+      "name": "main"
     },
     {
       "name": "release/([0-9]+).([0-9]+)",
