@@ -106,11 +106,10 @@ func (s *Sniffer) startSnapshotServer() error {
 	if s.ctx == nil {
 		return fmt.Errorf("sniffer context is nil")
 	}
-
 	serverURL := fmt.Sprintf("%s:%d", s.opts.ServerHost, s.opts.ServerPort)
-	server := &http.Server{Addr: serverURL}
 
-	http.HandleFunc("/v1/last-snapshot", func(w http.ResponseWriter, r *http.Request) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/last-snapshot", func(w http.ResponseWriter, r *http.Request) {
 		if s.lastSnapshot == nil {
 			http.Error(w, "Stats not available", http.StatusNoContent)
 			return
@@ -121,18 +120,23 @@ func (s *Sniffer) startSnapshotServer() error {
 		}
 	})
 
+	server := &http.Server{
+		Addr:    serverURL,
+		Handler: mux,
+	}
+
 	go func() {
-		logx.As().Info().Msg(fmt.Sprintf("Starting pprof server on %s", serverURL))
+		logx.As().Info().Msg(fmt.Sprintf("Starting snapshot server on %s", serverURL))
 		if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
-			logx.As().Error().Err(err).Msg("pprof server failed")
+			logx.As().Error().Err(err).Msg("snapshot server failed")
 		}
 	}()
 
 	go func(sv *http.Server) {
 		<-s.ctx.Done()
-		logx.As().Info().Msg("Shutting down pprof server...")
+		logx.As().Info().Msg("Shutting down snapshot server...")
 		if err := sv.Shutdown(context.Background()); err != nil {
-			logx.As().Error().Err(err).Msg("Failed to shut down pprof server")
+			logx.As().Error().Err(err).Msg("Failed to shut down snapshot server")
 		}
 	}(server)
 
