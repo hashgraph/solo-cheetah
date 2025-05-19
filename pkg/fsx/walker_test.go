@@ -19,7 +19,7 @@ func TestWalker_Start(t *testing.T) {
 	err = os.WriteFile(filepath.Join(tempDir, "subdir", "file2.txt"), []byte("content2"), 0644)
 	assert.NoError(t, err)
 
-	walker := NewWalker(2)
+	walker := NewWalker(1)
 
 	// Collect visited paths
 	var visited []string
@@ -33,9 +33,10 @@ func TestWalker_Start(t *testing.T) {
 	assert.NoError(t, err)
 
 	// Verify all files and directories were visited
+	assert.Equal(t, 4, len(visited))
 	assert.Contains(t, visited, tempDir)
-	assert.Contains(t, visited, filepath.Join(tempDir, "file1.txt"))
 	assert.Contains(t, visited, filepath.Join(tempDir, "subdir"))
+	assert.Contains(t, visited, filepath.Join(tempDir, "file1.txt"))
 	assert.Contains(t, visited, filepath.Join(tempDir, "subdir", "file2.txt"))
 }
 
