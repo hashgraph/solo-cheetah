@@ -23,15 +23,15 @@ var (
 type Sniffer struct {
 	opts             *ProfilingConfig
 	nextRotationHour *time.Time
-	done             chan struct{}
 	lastSnapshot     *Stats
+	ctx              context.Context
+	cancel           context.CancelFunc
 }
 
 func New(opts ProfilingConfig) *Sniffer {
 	return &Sniffer{
 		opts:             &opts,
 		nextRotationHour: nil,
-		done:             make(chan struct{}),
 	}
 }
 
@@ -61,9 +61,17 @@ func Get() *Sniffer {
 }
 
 func (s *Sniffer) Start(ctx context.Context) error {
+	if ctx == nil {
+		return fmt.Errorf("sniffer context is nil")
+	}
+
 	if !s.opts.Enabled {
 		return nil
 	}
+
+	// create a new context from the parent context with cancel to manage the lifecycle of the sniffer components
+	// if parent context is canceled, the sniffer will stop all its components
+	s.ctx, s.cancel = context.WithCancel(ctx)
 
 	now := time.Now()
 	if s.nextRotationHour == nil {
@@ -72,34 +80,39 @@ func (s *Sniffer) Start(ctx context.Context) error {
 	}
 
 	if s.opts.EnableServer {
-		if err := s.startServer(); err != nil {
+		if err := s.startSnapshotServer(); err != nil {
 			return err
 		}
 	}
 
 	go func() {
-		<-ctx.Done()
+		<-ctx.Done() // check if the parent context is canceled
 		logx.As().Debug().Msg("Context canceled, stopping stats capture...")
 		s.Stop()
 	}()
 
-	return s.captureStats()
+	return s.startCapturingStats()
 }
 
 func (s *Sniffer) Stop() {
-	if s.done != nil {
-		close(s.done)
-		s.done = nil
+	if s.cancel != nil {
+		s.cancel()
 	}
 }
 
-func (s *Sniffer) startServer() error {
+// startSnapshotServer starts an HTTP server to serve the last captured stats.
+// It is closed once the sniffer context is canceled.
+func (s *Sniffer) startSnapshotServer() error {
+	if s.ctx == nil {
+		return fmt.Errorf("sniffer context is nil")
+	}
+
 	serverURL := fmt.Sprintf("%s:%d", s.opts.ServerHost, s.opts.ServerPort)
 	server := &http.Server{Addr: serverURL}
 
-	http.HandleFunc("/v1/stats", func(w http.ResponseWriter, r *http.Request) {
+	http.HandleFunc("/v1/last-snapshot", func(w http.ResponseWriter, r *http.Request) {
 		if s.lastSnapshot == nil {
-			http.Error(w, "Stats not available", http.StatusServiceUnavailable)
+			http.Error(w, "Stats not available", http.StatusNoContent)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -116,7 +129,7 @@ func (s *Sniffer) startServer() error {
 	}()
 
 	go func(sv *http.Server) {
-		<-s.done
+		<-s.ctx.Done()
 		logx.As().Info().Msg("Shutting down pprof server...")
 		if err := sv.Shutdown(context.Background()); err != nil {
 			logx.As().Error().Err(err).Msg("Failed to shut down pprof server")
@@ -126,7 +139,13 @@ func (s *Sniffer) startServer() error {
 	return nil
 }
 
-func (s *Sniffer) captureStats() error {
+// startCapturingStats starts capturing runtime stats and writing them to a file.
+// It is closed once the sniffer context is canceled.
+func (s *Sniffer) startCapturingStats() error {
+	if s.ctx == nil {
+		return fmt.Errorf("sniffer context is nil")
+	}
+
 	if err := os.MkdirAll(s.opts.Directory, 0755); err != nil {
 		return fmt.Errorf("failed to create output directory: %w", err)
 	}
@@ -145,7 +164,7 @@ func (s *Sniffer) captureStats() error {
 	go func() {
 		for {
 			select {
-			case <-s.done:
+			case <-s.ctx.Done():
 				return
 			default:
 				time.Sleep(interval)
