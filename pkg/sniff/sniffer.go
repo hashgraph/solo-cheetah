@@ -26,6 +26,7 @@ type Sniffer struct {
 	lastSnapshot     *Stats
 	ctx              context.Context
 	cancel           context.CancelFunc
+	mu               sync.Mutex
 }
 
 func New(opts ProfilingConfig) *Sniffer {
@@ -87,7 +88,7 @@ func (s *Sniffer) Start(ctx context.Context) error {
 
 	go func() {
 		<-ctx.Done() // check if the parent context is canceled
-		logx.As().Debug().Msg("Context canceled, stopping stats capture...")
+		logx.As().Debug().Msg("Context canceled, stopping profiling data capture...")
 		s.Stop()
 	}()
 
@@ -100,7 +101,7 @@ func (s *Sniffer) Stop() {
 	}
 }
 
-// startSnapshotServer starts an HTTP server to serve the last captured stats.
+// startSnapshotServer starts an HTTP server to serve the last captured profiling data.
 // It is closed once the sniffer context is canceled.
 func (s *Sniffer) startSnapshotServer() error {
 	if s.ctx == nil {
@@ -116,7 +117,7 @@ func (s *Sniffer) startSnapshotServer() error {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		if err := json.NewEncoder(w).Encode(s.lastSnapshot); err != nil {
-			http.Error(w, "Failed to encode stats", http.StatusInternalServerError)
+			http.Error(w, "Failed to encode profiling data", http.StatusInternalServerError)
 		}
 	})
 
@@ -143,7 +144,7 @@ func (s *Sniffer) startSnapshotServer() error {
 	return nil
 }
 
-// startCapturingStats starts capturing runtime stats and writing them to a file.
+// startCapturingStats starts capturing runtime profiling data and writing them to a file.
 // It is closed once the sniffer context is canceled.
 func (s *Sniffer) startCapturingStats() error {
 	if s.ctx == nil {
@@ -192,7 +193,7 @@ func (s *Sniffer) startCapturingStats() error {
 					Int("NumGoroutines", cpuStats.NumGoroutines).
 					Int("NumCPU", cpuStats.NumCPU).
 					Int64("NumCgoCalls", cpuStats.NumCgoCalls).
-					Msg("Captured runtime stats")
+					Msg("Captured runtime profiling data")
 			}
 		}
 	}()
@@ -267,6 +268,8 @@ func (s *Sniffer) collectStats() (*MemStats, *CPUStats) {
 }
 
 func (s *Sniffer) writeStatsToFile(encoder *json.Encoder, memStats *MemStats, cpuStats *CPUStats) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.lastSnapshot = &Stats{
 		Pid:       logx.GetPid(),
 		Timestamp: time.Now().Format(time.RFC3339Nano),
@@ -275,7 +278,7 @@ func (s *Sniffer) writeStatsToFile(encoder *json.Encoder, memStats *MemStats, cp
 	}
 
 	if err := encoder.Encode(s.lastSnapshot); err != nil {
-		return fmt.Errorf("failed to write stats to file: %w", err)
+		return fmt.Errorf("failed to write profiling data to file: %w", err)
 	}
 	return nil
 }

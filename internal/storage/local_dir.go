@@ -125,7 +125,7 @@ func (d *localDirectoryHandler) syncWithDir(ctx context.Context, src string, des
 		return nil, fmt.Errorf("failed to copy file: %w", err)
 	}
 
-	logx.As().Info().
+	logx.As().Debug().
 		Str("src", src).
 		Str("dest", destPath).
 		Str("checksum", localChecksum).

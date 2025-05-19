@@ -53,7 +53,7 @@ func (p *processor) Process(ctx context.Context, items <-chan ScannerResult, ech
 			}
 		}
 	}
-	logx.As().Info().Msg("Processing stopped")
+	logx.As().Debug().Msg("Processing stopped")
 }
 
 // upload handles the parallel uploading of files to the configured storage handlers.

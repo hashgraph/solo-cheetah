@@ -11,7 +11,7 @@ profiling:
     interval: 5s
     directory: test/stats
     enableServer: true
-    serverHost: localhost
+    serverHost: 127.0.0.1
     serverPort: 6060
     maxSize: 100 # in MB
 #metrics: # TODO
