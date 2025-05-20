@@ -58,7 +58,6 @@ tasks:
       - "bin/cheetah-darwin-*"
     generates:
       - "bin/*.sha256"
-      - "bin/*.sha256"
 
   sign:
     deps:
