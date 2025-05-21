@@ -6,6 +6,7 @@ import (
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"golang.hedera.com/solo-cheetah/pkg/sniff"
 	"os"
+	"strings"
 )
 
 // Config holds the global configuration for the application.
@@ -128,6 +129,7 @@ func Initialize(path string) error {
 	viper.SetConfigFile(path)
 	viper.SetEnvPrefix("cheetah")
 	viper.AutomaticEnv()
+	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 
 	if err := viper.ReadInConfig(); err != nil {
 		return fmt.Errorf("failed to read configuration file: %w", err)
@@ -167,22 +169,33 @@ func initializeNestedStructs() {
 	}
 }
 
-// overrideWithEnvVars overrides sensitive fields with environment variables if set.
+// overrideWithEnvVars overrides configuration values with environment variables.
 func overrideWithEnvVars() {
 	for _, pipeline := range config.Pipelines {
-		if pipeline.Processor.Storage.S3.AccessKey != "" {
-			pipeline.Processor.Storage.S3.AccessKey = os.Getenv(pipeline.Processor.Storage.S3.AccessKey)
-		}
-		if pipeline.Processor.Storage.S3.SecretKey != "" {
-			pipeline.Processor.Storage.S3.SecretKey = os.Getenv(pipeline.Processor.Storage.S3.SecretKey)
-		}
-		if pipeline.Processor.Storage.GCS.AccessKey != "" {
-			pipeline.Processor.Storage.GCS.AccessKey = os.Getenv(pipeline.Processor.Storage.GCS.AccessKey)
-		}
-		if pipeline.Processor.Storage.GCS.SecretKey != "" {
-			pipeline.Processor.Storage.GCS.SecretKey = os.Getenv(pipeline.Processor.Storage.GCS.SecretKey)
-		}
+		overrideBucketConfigWithEnv(pipeline.Processor.Storage.S3)
+		overrideBucketConfigWithEnv(pipeline.Processor.Storage.GCS)
 	}
+}
+
+// overrideBucketConfigWithEnv overrides bucket configuration values with environment variables.
+func overrideBucketConfigWithEnv(bucket *BucketConfig) {
+	if bucket == nil {
+		return
+	}
+	bucket.Bucket = overrideWithEnv(bucket.Bucket)
+	bucket.Region = overrideWithEnv(bucket.Region)
+	bucket.Prefix = overrideWithEnv(bucket.Prefix)
+	bucket.Endpoint = overrideWithEnv(bucket.Endpoint)
+	bucket.AccessKey = overrideWithEnv(bucket.AccessKey)
+	bucket.SecretKey = overrideWithEnv(bucket.SecretKey)
+}
+
+// overrideWithEnvVars overrides configuration values with environment variables.
+func overrideWithEnv(value string) string {
+	if envValue := os.Getenv(value); envValue != "" {
+		return envValue
+	}
+	return value
 }
 
 // Get returns the loaded configuration.

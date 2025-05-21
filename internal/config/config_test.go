@@ -1,6 +1,7 @@
 package config
 
 import (
+	"github.com/stretchr/testify/require"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"os"
 	"path/filepath"
@@ -31,20 +32,42 @@ pipelines:
       storage:
         s3:
           enabled: true
-          bucket: "test-bucket"
-          region: "us-east-1"
-          accessKey: "test-access-key"
-          secretKey: "test-secret-key"
+          bucket: "S3_BUCKET"
+          endpoint: "S3_ENDPOINT"
+          prefix: "S3_BUCKET_PREFIX"
+          region: "S3_REGION"
+          accessKey: "S3_ACCESS_KEY"
+          secretKey: "S3_SECRET_KEY"
 `), 0644)
 	assert.NoError(t, err)
 
 	// Test valid initialization
 	err = Initialize(configFile)
-	assert.NoError(t, err)
+	require.NoError(t, err)
 	assert.Equal(t, "Debug", config.Log.Level)
 	assert.Equal(t, 1, len(config.Pipelines))
 	assert.Equal(t, "TestPipeline", config.Pipelines[0].Name)
 	assert.Equal(t, "/test/dir", config.Pipelines[0].Scanner.Directory)
+	assert.Equal(t, "S3_ACCESS_KEY", config.Pipelines[0].Processor.Storage.S3.AccessKey)
+
+	_ = os.Setenv("S3_BUCKET", "bucket")
+	_ = os.Setenv("S3_BUCKET_PREFIX", "bucket-prefix")
+	_ = os.Setenv("CHEETAH_LOG_LEVEL", "Warn")
+	_ = os.Setenv("S3_BUCKET_PREFIX2", "bucket-prefix")
+	_ = os.Setenv("S3_ENDPOINT", "localhost:9000")
+	_ = os.Setenv("S3_REGION", "region")
+	_ = os.Setenv("S3_ACCESS_KEY", "test")
+	_ = os.Setenv("S3_SECRET_KEY", "secret")
+	assert.NoError(t, err)
+	err = Initialize(configFile)
+	assert.NoError(t, err)
+	assert.Equal(t, "Warn", config.Log.Level)
+	assert.Equal(t, "bucket", config.Pipelines[0].Processor.Storage.S3.Bucket)
+	assert.Equal(t, "bucket-prefix", config.Pipelines[0].Processor.Storage.S3.Prefix)
+	assert.Equal(t, "region", config.Pipelines[0].Processor.Storage.S3.Region)
+	assert.Equal(t, "localhost:9000", config.Pipelines[0].Processor.Storage.S3.Endpoint)
+	assert.Equal(t, "test", config.Pipelines[0].Processor.Storage.S3.AccessKey)
+	assert.Equal(t, "secret", config.Pipelines[0].Processor.Storage.S3.SecretKey)
 
 	// Test invalid initialization
 	err = Initialize("/invalid/path")
