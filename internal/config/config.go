@@ -167,7 +167,8 @@ func initializeNestedStructs() {
 	}
 }
 
-// overrideWithEnvVars overrides configuration values with environment variables.
+// overrideWithEnvVars loops through pipelines and delegates the task of overriding
+// bucket-specific storage configurations (S3 and GCS) with environment variables.
 func overrideWithEnvVars() {
 	for _, pipeline := range config.Pipelines {
 		overrideBucketConfigWithEnv(pipeline.Processor.Storage.S3)
@@ -188,7 +189,7 @@ func overrideBucketConfigWithEnv(bucket *BucketConfig) {
 	bucket.SecretKey = overrideWithEnv(bucket.SecretKey)
 }
 
-// overrideWithEnvVars overrides configuration values with environment variables.
+// overrideWithEnv overrides a single configuration value with an environment variable if it is set.
 func overrideWithEnv(value string) string {
 	if envValue := os.Getenv(value); envValue != "" {
 		return envValue
