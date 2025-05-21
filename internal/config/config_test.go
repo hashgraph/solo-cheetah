@@ -23,7 +23,6 @@ pipelines:
     scanner:
       directory: "/test/dir"
       pattern: ".txt"
-      recursive: true
       interval: "5m"
       batchSize: 10
     processor:
@@ -31,10 +30,18 @@ pipelines:
       fileExtensions: [".txt", ".data"]
       storage:
         s3:
-          enabled: true
+          enabled: "true"
           bucket: "S3_BUCKET"
           endpoint: "S3_ENDPOINT"
           prefix: "S3_BUCKET_PREFIX"
+          region: "S3_REGION"
+          accessKey: "S3_ACCESS_KEY"
+          secretKey: "S3_SECRET_KEY"
+        gcs:
+          enabled: true
+          bucket: "gcs-bucket"
+          endpoint: "storage.google.com"
+          prefix: "GCS_BUCKET_PREFIX"
           region: "S3_REGION"
           accessKey: "S3_ACCESS_KEY"
           secretKey: "S3_SECRET_KEY"
@@ -68,6 +75,11 @@ pipelines:
 	assert.Equal(t, "localhost:9000", config.Pipelines[0].Processor.Storage.S3.Endpoint)
 	assert.Equal(t, "test", config.Pipelines[0].Processor.Storage.S3.AccessKey)
 	assert.Equal(t, "secret", config.Pipelines[0].Processor.Storage.S3.SecretKey)
+	assert.Equal(t, true, config.Pipelines[0].Processor.Storage.S3.Enabled)
+	assert.Equal(t, true, config.Pipelines[0].Processor.Storage.GCS.Enabled)
+	assert.Equal(t, "gcs-bucket", config.Pipelines[0].Processor.Storage.GCS.Bucket)
+	assert.Equal(t, "GCS_BUCKET_PREFIX", config.Pipelines[0].Processor.Storage.GCS.Prefix)
+	assert.Equal(t, "storage.google.com", config.Pipelines[0].Processor.Storage.GCS.Endpoint)
 
 	// Test invalid initialization
 	err = Initialize("/invalid/path")
