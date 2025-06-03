@@ -8,12 +8,17 @@ import (
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"os"
 	"sync"
+	"time"
 )
 
+const DefaultDelayBeforeUpload = time.Millisecond * 150 // default delay to allow flushing data files before uploading
+
 type processor struct {
-	id             string
-	storages       []Storage
-	fileExtensions []string
+	id string
+	// delayBeforeUpload is the time to wait before processing the marker file to allow flushing data files
+	delayBeforeUpload time.Duration
+	storages          []Storage
+	fileExtensions    []string
 }
 
 func (p *processor) Info() string {
@@ -54,6 +59,18 @@ func (p *processor) Process(ctx context.Context, items <-chan ScannerResult, ech
 		}
 	}
 	logx.As().Debug().Msg("Processing stopped")
+}
+
+func (p *processor) applyDelayBeforeUpload(ctx context.Context) {
+	timer := time.NewTimer(p.delayBeforeUpload)
+	defer timer.Stop() // Ensure the timer is stopped to release resources
+
+	select {
+	case <-timer.C:
+		// proceed after delay
+	case <-ctx.Done():
+		logx.As().Warn().Msg("Processor context cancelled during delay before upload")
+	}
 }
 
 // upload handles the parallel uploading of files to the configured storage handlers.
@@ -101,6 +118,9 @@ func (p *processor) upload(ctx context.Context, items <-chan ScannerResult) <-ch
 				}
 
 				logx.As().Debug().Str("marker", item.Path).Msg("Processor processing marker file")
+				if p.delayBeforeUpload > 0 {
+					p.applyDelayBeforeUpload(ctx)
+				}
 
 				// parallel upload
 				var wg sync.WaitGroup
@@ -240,11 +260,20 @@ func (p *processor) prepareRemovalCandidates(resp ProcessorResult) []string {
 	return removalCandidates
 }
 
-func NewProcessor(id string, storages []Storage, fileExtensions []string) (Processor, error) {
-	return newProcessor(id, storages, fileExtensions)
+func NewProcessor(id string, storages []Storage, pc *config.ProcessorConfig) (Processor, error) {
+	delay := DefaultDelayBeforeUpload
+	var err error
+	if pc.DelayBeforeUpload != "" {
+		delay, err = time.ParseDuration(pc.DelayBeforeUpload)
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse delayBeforeUpload: %w", err)
+		}
+	}
+
+	return newProcessor(id, storages, pc.FileExtensions, delay)
 }
 
-func newProcessor(id string, storages []Storage, fileExtensions []string) (*processor, error) {
+func newProcessor(id string, storages []Storage, fileExtensions []string, delayBeforeUpload time.Duration) (*processor, error) {
 	// if pattern contains '*' or '?' in fileExtensions, it is not a supported pattern. We only allow extension like .rcd_sig without * or ?
 	if len(fileExtensions) > 0 {
 		for _, ext := range fileExtensions {
@@ -255,8 +284,9 @@ func newProcessor(id string, storages []Storage, fileExtensions []string) (*proc
 	}
 
 	return &processor{
-		id:             id,
-		storages:       storages,
-		fileExtensions: fileExtensions,
+		id:                id,
+		delayBeforeUpload: delayBeforeUpload,
+		storages:          storages,
+		fileExtensions:    fileExtensions,
 	}, nil
 }

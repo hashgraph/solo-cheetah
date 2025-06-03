@@ -26,6 +26,7 @@ pipelines:
       batchSize: 10
     processor:
       maxProcessors: 5
+      delayBeforeUpload: "100ms"
       fileExtensions: [".txt", ".data"]
       storage:
         s3:
@@ -40,6 +41,18 @@ pipelines:
 `), 0644)
 	require.NoError(t, err)
 
+	// Unset environment variables
+	_ = os.Unsetenv("S3_BUCKET")
+	_ = os.Unsetenv("S3_BUCKET_PREFIX")
+	_ = os.Unsetenv("CHEETAH_LOG_LEVEL")
+	_ = os.Unsetenv("S3_BUCKET_PREFIX2")
+	_ = os.Unsetenv("S3_ENDPOINT")
+	_ = os.Unsetenv("S3_REGION")
+	_ = os.Unsetenv("S3_ACCESS_KEY")
+	_ = os.Unsetenv("S3_SECRET_KEY")
+	_ = os.Unsetenv("S3_ENABLED")
+	_ = os.Unsetenv("S3_USE_SSL")
+
 	// Test valid initialization
 	err = Initialize(configFile)
 	require.NoError(t, err)
@@ -48,6 +61,7 @@ pipelines:
 	require.Equal(t, "TestPipeline", config.Pipelines[0].Name)
 	require.Equal(t, "/test/dir", config.Pipelines[0].Scanner.Directory)
 	require.Equal(t, "S3_ACCESS_KEY", config.Pipelines[0].Processor.Storage.S3.AccessKey)
+	require.Equal(t, "100ms", config.Pipelines[0].Processor.DelayBeforeUpload)
 
 	_ = os.Setenv("S3_BUCKET", "bucket")
 	_ = os.Setenv("S3_BUCKET_PREFIX", "bucket-prefix")

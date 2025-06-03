@@ -56,6 +56,8 @@ type ProcessorConfig struct {
 	Storage *StorageConfig
 	// FileExtensions is a list of file extensions to process.
 	FileExtensions []string
+	// DelayBeforeUpload specifies how long to wait to allow data files to flush before starting uploads (e.g., "150ms").
+	DelayBeforeUpload string
 }
 
 // RetryConfig holds the configuration for retrying failed operations.

@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"github.com/stretchr/testify/assert"
+	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 type mockStorage struct {
@@ -66,7 +68,8 @@ func TestProcess_Upload_Success(t *testing.T) {
 		&mockStorage{id: "mock-storage-1", storageType: "S3"},
 	}
 	fileExtensions := []string{".txt"}
-	p, err := newProcessor("test-processor", storages, fileExtensions)
+	delay := time.Millisecond * 150
+	p, err := newProcessor("test-processor", storages, fileExtensions, delay)
 	assert.NoError(t, err)
 	stored := p.upload(ctx, items)
 
@@ -122,7 +125,8 @@ func TestProcess_Upload_Failure(t *testing.T) {
 		}},
 	}
 	fileExtensions := []string{".txt"}
-	p, err := newProcessor("test-processor", storages, fileExtensions)
+	delay := time.Millisecond * 150
+	p, err := newProcessor("test-processor", storages, fileExtensions, delay)
 	assert.NoError(t, err)
 	stored := p.upload(ctx, items)
 
@@ -184,7 +188,8 @@ func TestProcess_Remove_Success(t *testing.T) {
 
 	// Create a processor instance
 	fileExtensions := []string{".txt"}
-	p, err := newProcessor("test-processor", nil, fileExtensions)
+	delay := time.Millisecond * 150
+	p, err := newProcessor("test-processor", nil, fileExtensions, delay)
 	assert.NoError(t, err)
 
 	// Execute the remove function
@@ -223,7 +228,8 @@ func TestProcess_Remove_Failure(t *testing.T) {
 
 	// Create a processor instance
 	fileExtensions := []string{".txt"}
-	p, err := newProcessor("test-processor", nil, fileExtensions)
+	delay := time.Millisecond * 150
+	p, err := newProcessor("test-processor", nil, fileExtensions, delay)
 	assert.NoError(t, err)
 
 	// Execute the remove function
@@ -242,4 +248,40 @@ func TestProcess_Remove_Failure(t *testing.T) {
 	assert.False(t, exists)
 	_, exists = fsx.PathExists(testFile2)
 	assert.True(t, exists)
+}
+
+func TestNewProcessor_DelayParsing(t *testing.T) {
+	var storages []Storage
+	fileExtensions := []string{".txt"}
+
+	// Valid delayBeforeUpload
+	pc := &config.ProcessorConfig{
+		DelayBeforeUpload: "250ms",
+		FileExtensions:    fileExtensions,
+	}
+
+	p, err := NewProcessor("test", storages, pc)
+	assert.NoError(t, err)
+	assert.NotNil(t, p)
+	assert.Equal(t, 250*time.Millisecond, p.(*processor).delayBeforeUpload)
+
+	// Default delayBeforeUpload (0)
+	pc.DelayBeforeUpload = "0ms"
+	p, err = NewProcessor("test", storages, pc)
+	assert.NoError(t, err)
+	assert.NotNil(t, p)
+	assert.Equal(t, time.Millisecond*0, p.(*processor).delayBeforeUpload)
+
+	// Default delayBeforeUpload (empty string)
+	pc.DelayBeforeUpload = ""
+	p, err = NewProcessor("test", storages, pc)
+	assert.NoError(t, err)
+	assert.NotNil(t, p)
+	assert.Equal(t, 150*time.Millisecond, p.(*processor).delayBeforeUpload)
+
+	// Invalid delayBeforeUpload
+	pc.DelayBeforeUpload = "notaduration"
+	p, err = NewProcessor("test", storages, pc)
+	assert.Error(t, err)
+	assert.Nil(t, p)
 }
