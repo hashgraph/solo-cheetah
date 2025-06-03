@@ -16,6 +16,8 @@ vars:
   TempEventsStreamsDir: "/tmp/solo-cheetah/data/hgcapp/eventsStreams"
   TempBackupRecordStreamsDir: "/tmp/solo-cheetah/data/backup/recordStreams"
   TempBackupEventsStreamsDir: "/tmp/solo-cheetah/data/backup/eventsStreams"
+env:
+  SOLO_CLUSTER_NAME: "${SOLO_CLUSTER_NAME:-kind-solo}"
 tasks:
   clean:
     cmds:
@@ -278,3 +280,10 @@ tasks:
       - "source /etc/profile.d/go.sh"
     generates:
       - "/usr/local/go/**"
+
+  # Install the Cheetah Docker image into a Kind cluster for local development and testing rather than pulling from a registry.
+  # We need to update the image tag to 'local' in the solo-charts to avoid pulling from the registry.
+  load:
+    cmds:
+      - "docker tag solo-cheetah ghcr.io/hashgraph/solo-cheetah/cheetah:local"
+      - "kind load docker-image ghcr.io/hashgraph/solo-cheetah/cheetah:local -n {{.SOLO_CLUSTER_NAME}}"
