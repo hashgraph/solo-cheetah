@@ -9,7 +9,6 @@ import (
 	"golang.hedera.com/solo-cheetah/internal/core"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
-	"log"
 )
 
 type s3Handler struct {
@@ -30,10 +29,6 @@ type s3Client interface {
 	StatObject(ctx context.Context, bucketName, objectName string, opts minio.StatObjectOptions) (minio.ObjectInfo, error)
 
 	FPutObject(ctx context.Context, bucketName, objectName, filePath string, opts minio.PutObjectOptions) (minio.UploadInfo, error)
-
-	CopyObject(ctx context.Context, dst minio.CopyDestOptions, src minio.CopySrcOptions) (minio.UploadInfo, error)
-
-	RemoveObject(ctx context.Context, bucketName, objectName string, opts minio.RemoveObjectOptions) error
 }
 
 // minioClientWrapper is a wrapper around the MinIO client to implement the s3Client interface.
@@ -55,14 +50,6 @@ func (m *minioClientWrapper) StatObject(ctx context.Context, bucketName, objectN
 
 func (m *minioClientWrapper) FPutObject(ctx context.Context, bucketName, objectName, filePath string, opts minio.PutObjectOptions) (minio.UploadInfo, error) {
 	return m.client.FPutObject(ctx, bucketName, objectName, filePath, opts)
-}
-
-func (m *minioClientWrapper) CopyObject(ctx context.Context, dst minio.CopyDestOptions, src minio.CopySrcOptions) (minio.UploadInfo, error) {
-	return m.client.CopyObject(ctx, dst, src)
-}
-
-func (m *minioClientWrapper) RemoveObject(ctx context.Context, bucketName, objectName string, opts minio.RemoveObjectOptions) error {
-	return m.client.RemoveObject(ctx, bucketName, objectName, opts)
 }
 
 // ensureBucketExists checks if the bucket exists in S3. If it doesn't exist, it creates the bucket.
@@ -108,14 +95,7 @@ func (s *s3Handler) ensureBucketExists(ctx context.Context) error {
 	return nil
 }
 
-// syncWithBucket uploads a file to the S3 bucket using a safe three-step process:
-// 1. The file is first uploaded with a `.tmp` extension to ensure incomplete uploads are not visible under the final name.
-// 2. After a successful upload and checksum verification, the `.tmp` object is atomically copied to the final object name in the bucket.
-// 3. The temporary `.tmp` object is then removed from the bucket to clean up.
-//
-// This approach ensures that only fully uploaded and verified files appear under their intended names, reducing the risk of partial or corrupted files being processed.
-//
-// Returns the upload information or an error if any step fails.
+// syncWithBucket uploads a file to the S3 bucket. It skips the upload if the file already exists with the same checksum.
 func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) (*core.UploadInfo, error) {
 	logx.As().Debug().
 		Str("src", src).
@@ -157,14 +137,7 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 		Str("bucket", s.bucketConfig.Bucket).
 		Msg("Uploading file to bucket")
 
-	// prepare the temporary object name
-	// add "tmp" prefix and suffix to the file name to avoid conflicts and range matching during queries
-	bucketDirPath, fileName, ext := fsx.SplitFilePath(objectName)
-	tmpObjectName := fsx.CombineFilePath(bucketDirPath, fmt.Sprintf("tmp_%s%s", fileName, ext), ".tmp")
-
-	// Step-1. put the file to the bucket with a tmp extension first and then rename it to the final name if the
-	// uploaded checksum matches with the latest checksum.
-	info, err := s.client.FPutObject(ctx, s.bucketConfig.Bucket, tmpObjectName, src, minio.PutObjectOptions{
+	info, err := s.client.FPutObject(ctx, s.bucketConfig.Bucket, objectName, src, minio.PutObjectOptions{
 		SendContentMd5:        true,
 		ConcurrentStreamParts: false,
 	})
@@ -178,7 +151,7 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 		return nil, fmt.Errorf("failed to upload file to S3: %w", err)
 	}
 
-	// calculate latest checksum after upload since file might have modified during upload
+	// calculate checksum after upload since file might have modified during upload
 	latestChecksum, err := fsx.FileMD5(src)
 	if err != nil {
 		logx.As().Error().
@@ -189,7 +162,6 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 		return nil, fmt.Errorf("failed to calculate local checksum: %w", err)
 	}
 
-	// Verify the checksum after upload, if it does not match, log an error and return.
 	if info.ETag != latestChecksum {
 		logx.As().Error().
 			Str("src", src).
@@ -198,26 +170,6 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 			Str("actual_md5", info.ETag).
 			Msg("Checksum mismatch after upload")
 		return nil, fmt.Errorf("checksum mismatch after upload: expected %s, got %s", latestChecksum, info.ETag)
-	}
-
-	// Step 2. Copy the .tmp file to final name
-	srcOpts := minio.CopySrcOptions{
-		Bucket: s.bucketConfig.Bucket,
-		Object: tmpObjectName,
-	}
-	dstOpts := minio.CopyDestOptions{
-		Bucket: s.bucketConfig.Bucket,
-		Object: objectName,
-	}
-	info, err = s.client.CopyObject(ctx, dstOpts, srcOpts)
-	if err != nil {
-		log.Fatalln("copy failed:", err)
-	}
-
-	// Step-3. Remove .tmp object
-	err = s.client.RemoveObject(context.Background(), s.bucketConfig.Bucket, tmpObjectName, minio.RemoveObjectOptions{})
-	if err != nil {
-		log.Fatalln("remove tmp failed:", err)
 	}
 
 	logx.As().Debug().

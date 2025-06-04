@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-const DefaultDelayBeforeUpload = time.Millisecond * 0 // default delay to allow flushing data files before uploading
+const DefaultDelayBeforeUpload = time.Millisecond * 150 // default delay to allow flushing data files before uploading
 
 type processor struct {
 	id string

@@ -277,7 +277,7 @@ func TestNewProcessor_DelayParsing(t *testing.T) {
 	p, err = NewProcessor("test", storages, pc)
 	assert.NoError(t, err)
 	assert.NotNil(t, p)
-	assert.Equal(t, DefaultDelayBeforeUpload, p.(*processor).delayBeforeUpload)
+	assert.Equal(t, 150*time.Millisecond, p.(*processor).delayBeforeUpload)
 
 	// Invalid delayBeforeUpload
 	pc.DelayBeforeUpload = "notaduration"
