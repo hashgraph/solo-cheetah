@@ -87,7 +87,18 @@ func (p *processor) applyDelay(ctx context.Context, delay time.Duration) {
 	}
 }
 
-func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker ScannerResult) error {
+// waitForMarkerFileToBeReady checks if the marker file is ready for processing by ensuring it has reached the minimum size.
+// It applies a delay before checking the file size to allow for flushing data files.
+// If the marker file is not ready, it will repeatedly check its size until it reaches the minimum size or the maximum number of attempts is reached.
+// If the marker file is already larger than the minimum size, it returns immediately.
+// If the marker file does not exist, it returns an error.
+// Parameters:
+//   - ctx: The context used to manage cancellation and timeouts for the waiting process.
+//   - marker: The ScannerResult containing the path and file info of the marker file.
+//
+// Returns:
+//   - os.FileInfo of the marker file if it is ready, or an error if the file does not exist or other issues occur.
+func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker ScannerResult) (os.FileInfo, error) {
 	// apply a delay to allow flushing data files before checking marker file
 	if p.flushDelay > 0 {
 		p.applyDelay(ctx, p.flushDelay)
@@ -100,17 +111,19 @@ func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker Scann
 			Int64("size", marker.Info.Size()).
 			Int64("min_size", p.markerCheckConfig.minSize).
 			Msg("Marker file is ready for processing already, no need to wait")
-		return nil
+		return marker.Info, nil
 	}
 
 	// we will check the marker file size until it reaches the minimum size or we reach the maximum number of attempts
 	attempts := 0
 	markerPath := marker.Path
+	markerInfo := marker.Info
+	var err error
 	for {
 		select {
 		case <-ctx.Done():
 			logx.As().Warn().Msg("Processor context cancelled while waiting for marker file to be ready")
-			return nil
+			return nil, nil
 		default:
 			if attempts >= p.markerCheckConfig.maxAttempts {
 				logx.As().Warn().
@@ -118,32 +131,32 @@ func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker Scann
 					Int("attempts", attempts).
 					Int("max_attempts", p.markerCheckConfig.maxAttempts).
 					Msg("Marker file is not ready after maximum attempts, continuing with upload anyway")
-				return nil // even if the marker file size does not reach the minimum size, we continue with upload
+				return markerInfo, nil // even if the marker file size does not reach the minimum size, we continue with upload
 			}
 
-			info, err := os.Stat(markerPath)
+			markerInfo, err = os.Stat(markerPath)
 			if err == nil {
-				if info.Size() >= p.markerCheckConfig.minSize {
+				if markerInfo.Size() >= p.markerCheckConfig.minSize {
 					logx.As().Debug().
 						Str("marker", markerPath).
-						Int64("size", info.Size()).
+						Int64("size", markerInfo.Size()).
 						Int64("min_size", p.markerCheckConfig.minSize).
 						Int("attempts", attempts).
 						Int("max_attempts", p.markerCheckConfig.maxAttempts).
 						Msg("Marker file is ready for processing")
-					return nil
+					return markerInfo, nil
 				}
 
 				logx.As().Warn().
 					Str("marker", markerPath).
-					Int64("size", info.Size()).
+					Int64("size", markerInfo.Size()).
 					Int64("min_size", p.markerCheckConfig.minSize).
 					Int("attempts", attempts).
 					Int("max_attempts", p.markerCheckConfig.maxAttempts).
 					Msg("Marker file is not ready, waiting for it to reach minimum size")
 			} else {
 				// this can happen if the file was removed
-				return fmt.Errorf("marker file doesn't exist %s: %w", markerPath, err)
+				return nil, fmt.Errorf("marker file doesn't exist %s: %w", markerPath, err)
 			}
 
 			p.applyDelay(ctx, p.markerCheckConfig.checkInterval)
@@ -189,7 +202,8 @@ func (p *processor) upload(ctx context.Context, items <-chan ScannerResult) <-ch
 					continue
 				}
 
-				err := p.waitForMarkerFileToBeReady(ctx, item)
+				var err error
+				item.Info, err = p.waitForMarkerFileToBeReady(ctx, item)
 				if err != nil {
 					logx.As().Warn().
 						Err(err).
@@ -205,7 +219,10 @@ func (p *processor) upload(ctx context.Context, items <-chan ScannerResult) <-ch
 					Result: make(map[string]*StorageResult),
 				}
 
-				logx.As().Info().Str("marker", item.Path).Msg("Processor processing marker file")
+				logx.As().Info().
+					Str("marker", item.Path).
+					Int64("size", item.Info.Size()).
+					Msg("Processor processing marker file")
 
 				// parallel upload
 				var wg sync.WaitGroup

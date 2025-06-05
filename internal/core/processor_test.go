@@ -56,9 +56,14 @@ func TestProcess_Upload_Success(t *testing.T) {
 	require.NoError(t, os.WriteFile(file1, []byte("test content"), 0644))
 	require.NoError(t, os.WriteFile(file2, []byte("test content"), 0644))
 
+	info1, err := os.Stat(file1)
+	require.NoError(t, err)
+	info2, err := os.Stat(file2)
+	require.NoError(t, err)
+
 	items := make(chan ScannerResult, 2)
-	items <- ScannerResult{Path: file1}
-	items <- ScannerResult{Path: file2}
+	items <- ScannerResult{Path: file1, Info: info1}
+	items <- ScannerResult{Path: file2, Info: info2}
 	close(items)
 
 	ctx := context.Background()
@@ -94,17 +99,18 @@ func TestProcess_Upload_Failure(t *testing.T) {
 		_ = os.RemoveAll(tempDir)
 	}()
 
-	testFile := filepath.Join(tempDir, "file1.txt")
-	err := os.WriteFile(testFile, []byte("test content"), 0644)
-	assert.NoError(t, err)
-
 	items := make(chan ScannerResult, 3)
 	testFiles := []string{"file1.txt", "file2.txt"}
 	for _, file := range testFiles {
-		err := os.WriteFile(filepath.Join(tempDir, file), []byte("test content"), 0644)
+		filePath := filepath.Join(tempDir, file)
+		err := os.WriteFile(filePath, []byte("test content"), 0644)
 		assert.NoError(t, err)
+
+		info, err := os.Stat(filePath)
+		require.NoError(t, err)
+
 		select {
-		case items <- ScannerResult{Path: filepath.Join(tempDir, file)}:
+		case items <- ScannerResult{Path: filePath, Info: info}:
 		}
 	}
 
@@ -333,8 +339,9 @@ func TestIntegration_WaitForMarkerFileToBeReady(t *testing.T) {
 	}()
 
 	ctx := context.Background()
-	err = p.waitForMarkerFileToBeReady(ctx, ScannerResult{Path: markerPath, Info: info})
+	info, err = p.waitForMarkerFileToBeReady(ctx, ScannerResult{Path: markerPath, Info: info})
 	require.NoError(t, err)
+	require.NotNil(t, info)
 
 	// File should be at least minSize
 	finalInfo, err := os.Stat(markerPath)
@@ -366,7 +373,9 @@ func TestProcessor_WaitForMarkerFileToBeReady_MaxAttempts(t *testing.T) {
 	require.NoError(t, err)
 
 	start := time.Now()
-	err = p.waitForMarkerFileToBeReady(context.Background(), ScannerResult{Path: markerPath, Info: info})
+	info, err = p.waitForMarkerFileToBeReady(context.Background(), ScannerResult{Path: markerPath, Info: info})
+	require.NoError(t, err)
+	require.NotNil(t, info)
 	elapsed := time.Since(start)
 
 	require.NoError(t, err, "Should not return error, just continue after maxAttempts")
