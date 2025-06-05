@@ -68,6 +68,8 @@ tasks:
       - task: "sign:cheetah:all"
 
   build:image:
+    deps:
+      - task: "hash"
     cmds:
       - "docker build -t solo-cheetah ."
 
