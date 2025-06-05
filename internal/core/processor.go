@@ -123,7 +123,7 @@ func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker Scann
 		select {
 		case <-ctx.Done():
 			logx.As().Warn().Msg("Processor context cancelled while waiting for marker file to be ready")
-			return nil, nil
+			return nil, context.Canceled
 		default:
 			if attempts >= p.markerCheckConfig.maxAttempts {
 				logx.As().Warn().
@@ -379,7 +379,7 @@ func NewProcessor(id string, storages []Storage, pc *config.ProcessorConfig) (Pr
 	}
 
 	if pc.MarkerCheckConfig != nil {
-		if pc.MarkerCheckConfig.CheckInterval == "" {
+		if pc.MarkerCheckConfig.CheckInterval != "" {
 			mc.checkInterval, err = time.ParseDuration(pc.MarkerCheckConfig.CheckInterval)
 			if err != nil {
 				return nil, fmt.Errorf("failed to parse marker file check interval: %w", err)
