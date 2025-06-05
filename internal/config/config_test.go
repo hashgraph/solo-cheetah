@@ -26,7 +26,11 @@ pipelines:
       batchSize: 10
     processor:
       maxProcessors: 5
-      delayBeforeUpload: "100ms"
+      flushDelay: "100ms"
+      markerCheckConfig:
+        checkInterval: 100ms
+        minSize: 100
+        maxAttempts: 5
       fileExtensions: [".txt", ".data"]
       storage:
         s3:
@@ -61,7 +65,10 @@ pipelines:
 	require.Equal(t, "TestPipeline", config.Pipelines[0].Name)
 	require.Equal(t, "/test/dir", config.Pipelines[0].Scanner.Directory)
 	require.Equal(t, "S3_ACCESS_KEY", config.Pipelines[0].Processor.Storage.S3.AccessKey)
-	require.Equal(t, "100ms", config.Pipelines[0].Processor.DelayBeforeUpload)
+	require.Equal(t, "100ms", config.Pipelines[0].Processor.FlushDelay)
+	require.Equal(t, "100ms", config.Pipelines[0].Processor.MarkerCheckConfig.CheckInterval)
+	require.Equal(t, int64(100), config.Pipelines[0].Processor.MarkerCheckConfig.MinSize)
+	require.Equal(t, 5, config.Pipelines[0].Processor.MarkerCheckConfig.MaxAttempts)
 
 	_ = os.Setenv("S3_BUCKET", "bucket")
 	_ = os.Setenv("S3_BUCKET_PREFIX", "bucket-prefix")

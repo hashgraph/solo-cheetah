@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
@@ -45,50 +46,54 @@ func (m *mockStorage) Put(ctx context.Context, item ScannerResult, stored chan<-
 }
 
 func TestProcess_Upload_Success(t *testing.T) {
-	// Setup: Create a temporary file to simulate a scanned file
 	tempDir := t.TempDir()
-	testFile := filepath.Join(tempDir, "file1.txt")
-	err := os.WriteFile(testFile, []byte("test content"), 0644)
-	assert.NoError(t, err)
+	defer func() {
+		_ = os.RemoveAll(tempDir)
+	}()
+
+	file1 := filepath.Join(tempDir, "file1.txt")
+	file2 := filepath.Join(tempDir, "file2.txt")
+	require.NoError(t, os.WriteFile(file1, []byte("test content"), 0644))
+	require.NoError(t, os.WriteFile(file2, []byte("test content"), 0644))
 
 	items := make(chan ScannerResult, 2)
-	testFiles := []string{"file1.txt", "file2.txt"}
-	for _, file := range testFiles {
-		err := os.WriteFile(filepath.Join(tempDir, file), []byte("test content"), 0644)
-		assert.NoError(t, err)
-		select {
-		case items <- ScannerResult{Path: filepath.Join(tempDir, file)}:
-		}
-	}
+	items <- ScannerResult{Path: file1}
+	items <- ScannerResult{Path: file2}
 	close(items)
 
-	// Execute the upload function
 	ctx := context.Background()
 	storages := []Storage{
 		&mockStorage{id: "mock-storage-1", storageType: "S3"},
 	}
 	fileExtensions := []string{".txt"}
-	delay := time.Millisecond * 150
-	p, err := newProcessor("test-processor", storages, fileExtensions, delay)
-	assert.NoError(t, err)
+	delay := 150 * time.Millisecond
+	mc := markerCheckConfig{
+		checkInterval: DefaultMarkerFileCheckInterval,
+		maxAttempts:   DefaultMarkerFileCheckMaxAttempts,
+		minSize:       DefaultMarkerFileCheckMinSize,
+	}
+	p, err := newProcessor("test-processor", storages, fileExtensions, delay, mc)
+	require.NoError(t, err)
+
 	stored := p.upload(ctx, items)
 
-	// Verify the result
 	var results []ProcessorResult
 	for result := range stored {
-		assert.NoError(t, result.Error)
+		require.NoError(t, result.Error)
 		results = append(results, result)
-		ext := filepath.Ext(result.Path)
-		assert.Contains(t, fileExtensions, ext)
+		require.Contains(t, fileExtensions, filepath.Ext(result.Path))
 	}
 
-	// Check if the result contains the expected storage type
-	assert.Equal(t, 2, len(results))
+	require.Len(t, results, 2)
 }
 
 func TestProcess_Upload_Failure(t *testing.T) {
 	// Setup: Create a temporary file to simulate a scanned file
 	tempDir := t.TempDir()
+	defer func() {
+		_ = os.RemoveAll(tempDir)
+	}()
+
 	testFile := filepath.Join(tempDir, "file1.txt")
 	err := os.WriteFile(testFile, []byte("test content"), 0644)
 	assert.NoError(t, err)
@@ -126,7 +131,8 @@ func TestProcess_Upload_Failure(t *testing.T) {
 	}
 	fileExtensions := []string{".txt"}
 	delay := time.Millisecond * 150
-	p, err := newProcessor("test-processor", storages, fileExtensions, delay)
+	mc := markerCheckConfig{}
+	p, err := newProcessor("test-processor", storages, fileExtensions, delay, mc)
 	assert.NoError(t, err)
 	stored := p.upload(ctx, items)
 
@@ -170,6 +176,10 @@ func TestProcessor_PrepareRemovalCandidates(t *testing.T) {
 func TestProcess_Remove_Success(t *testing.T) {
 	// Setup: Create temporary files to simulate uploaded files
 	tempDir := t.TempDir()
+	defer func() {
+		_ = os.RemoveAll(tempDir)
+	}()
+
 	testFile1 := filepath.Join(tempDir, "file1.txt")
 	testFile2 := filepath.Join(tempDir, "file2.txt")
 	err := os.WriteFile(testFile1, []byte("test content"), 0644)
@@ -189,7 +199,8 @@ func TestProcess_Remove_Success(t *testing.T) {
 	// Create a processor instance
 	fileExtensions := []string{".txt"}
 	delay := time.Millisecond * 150
-	p, err := newProcessor("test-processor", nil, fileExtensions, delay)
+	mc := markerCheckConfig{}
+	p, err := newProcessor("test-processor", nil, fileExtensions, delay, mc)
 	assert.NoError(t, err)
 
 	// Execute the remove function
@@ -210,6 +221,10 @@ func TestProcess_Remove_Success(t *testing.T) {
 func TestProcess_Remove_Failure(t *testing.T) {
 	// Setup: Create temporary files to simulate uploaded files
 	tempDir := t.TempDir()
+	defer func() {
+		_ = os.RemoveAll(tempDir)
+	}()
+
 	testFile1 := filepath.Join(tempDir, "file1.txt")
 	testFile2 := filepath.Join(tempDir, "file2.txt")
 	err := os.WriteFile(testFile1, []byte("test content"), 0644)
@@ -229,7 +244,8 @@ func TestProcess_Remove_Failure(t *testing.T) {
 	// Create a processor instance
 	fileExtensions := []string{".txt"}
 	delay := time.Millisecond * 150
-	p, err := newProcessor("test-processor", nil, fileExtensions, delay)
+	mc := markerCheckConfig{}
+	p, err := newProcessor("test-processor", nil, fileExtensions, delay, mc)
 	assert.NoError(t, err)
 
 	// Execute the remove function
@@ -254,34 +270,105 @@ func TestNewProcessor_DelayParsing(t *testing.T) {
 	var storages []Storage
 	fileExtensions := []string{".txt"}
 
-	// Valid delayBeforeUpload
+	// Valid flushDelay
 	pc := &config.ProcessorConfig{
-		DelayBeforeUpload: "250ms",
-		FileExtensions:    fileExtensions,
+		FlushDelay:     "250ms",
+		FileExtensions: fileExtensions,
 	}
 
 	p, err := NewProcessor("test", storages, pc)
 	assert.NoError(t, err)
 	assert.NotNil(t, p)
-	assert.Equal(t, 250*time.Millisecond, p.(*processor).delayBeforeUpload)
+	assert.Equal(t, 250*time.Millisecond, p.(*processor).flushDelay)
 
-	// Default delayBeforeUpload (0)
-	pc.DelayBeforeUpload = "0ms"
+	// Default flushDelay (0)
+	pc.FlushDelay = "0ms"
 	p, err = NewProcessor("test", storages, pc)
 	assert.NoError(t, err)
 	assert.NotNil(t, p)
-	assert.Equal(t, time.Millisecond*0, p.(*processor).delayBeforeUpload)
+	assert.Equal(t, time.Millisecond*0, p.(*processor).flushDelay)
 
-	// Default delayBeforeUpload (empty string)
-	pc.DelayBeforeUpload = ""
+	// Default flushDelay (empty string)
+	pc.FlushDelay = ""
 	p, err = NewProcessor("test", storages, pc)
 	assert.NoError(t, err)
 	assert.NotNil(t, p)
-	assert.Equal(t, 150*time.Millisecond, p.(*processor).delayBeforeUpload)
+	assert.Equal(t, 150*time.Millisecond, p.(*processor).flushDelay)
 
-	// Invalid delayBeforeUpload
-	pc.DelayBeforeUpload = "notaduration"
+	// Invalid flushDelay
+	pc.FlushDelay = "notaduration"
 	p, err = NewProcessor("test", storages, pc)
 	assert.Error(t, err)
 	assert.Nil(t, p)
+}
+
+func TestIntegration_WaitForMarkerFileToBeReady(t *testing.T) {
+	tempDir := t.TempDir()
+	defer func() {
+		_ = os.RemoveAll(tempDir)
+	}()
+
+	markerPath := filepath.Join(tempDir, "marker.ready")
+
+	// Create a small marker file
+	err := os.WriteFile(markerPath, []byte("abc"), 0644)
+	require.NoError(t, err)
+
+	// Processor with small minSize and short interval for fast test
+	p := &processor{
+		markerCheckConfig: markerCheckConfig{
+			minSize:       10,
+			maxAttempts:   10,
+			checkInterval: 20 * time.Millisecond,
+		},
+	}
+
+	info, err := os.Stat(markerPath)
+	require.NoError(t, err)
+
+	// Grow the file in the background after a short delay
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		_ = os.WriteFile(markerPath, []byte("abcdefghijk"), 0644)
+	}()
+
+	ctx := context.Background()
+	err = p.waitForMarkerFileToBeReady(ctx, ScannerResult{Path: markerPath, Info: info})
+	require.NoError(t, err)
+
+	// File should be at least minSize
+	finalInfo, err := os.Stat(markerPath)
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, finalInfo.Size(), int64(10))
+}
+
+func TestProcessor_WaitForMarkerFileToBeReady_MaxAttempts(t *testing.T) {
+	tempDir := t.TempDir()
+	defer func() {
+		_ = os.RemoveAll(tempDir)
+	}()
+
+	markerPath := filepath.Join(tempDir, "marker.txt")
+
+	// Create a marker file smaller than minSize
+	err := os.WriteFile(markerPath, []byte("abc"), 0644)
+	require.NoError(t, err)
+
+	p := &processor{
+		markerCheckConfig: markerCheckConfig{
+			minSize:       10, // Require at least 10 bytes
+			maxAttempts:   2,  // Only allow 2 attempts
+			checkInterval: 10 * time.Millisecond,
+		},
+	}
+
+	info, err := os.Stat(markerPath)
+	require.NoError(t, err)
+
+	start := time.Now()
+	err = p.waitForMarkerFileToBeReady(context.Background(), ScannerResult{Path: markerPath, Info: info})
+	elapsed := time.Since(start)
+
+	require.NoError(t, err, "Should not return error, just continue after maxAttempts")
+	require.GreaterOrEqual(t, elapsed, 20*time.Millisecond, "Should wait for at least two intervals")
 }

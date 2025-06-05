@@ -11,14 +11,28 @@ import (
 	"time"
 )
 
-const DefaultDelayBeforeUpload = time.Millisecond * 150 // default delay to allow flushing data files before uploading
+// DefaultDelayBeforeUpload is the default delay before uploading files to allow flushing data files.
+const DefaultDelayBeforeUpload = time.Millisecond * 150
+const DefaultMarkerFileCheckInterval = time.Millisecond * 100
+const DefaultMarkerFileCheckMaxAttempts = 3
+const DefaultMarkerFileCheckMinSize = 0 // default minimum size for marker files to be considered ready
 
 type processor struct {
-	id string
-	// delayBeforeUpload is the time to wait before processing the marker file to allow flushing data files
-	delayBeforeUpload time.Duration
+	id                string
 	storages          []Storage
 	fileExtensions    []string
+	flushDelay        time.Duration     // delay before uploading files to allow flushing data files
+	markerCheckConfig markerCheckConfig // configuration for marker file checks
+
+}
+
+// markerCheckConfig holds the configuration for checking marker files before processing them.
+// We define a separate struct so that we can translate config.CheckerConfig to markerCheckConfig particularly parsing
+// the checkInterval as time.Duration.
+type markerCheckConfig struct {
+	checkInterval time.Duration
+	maxAttempts   int
+	minSize       int64
 }
 
 func (p *processor) Info() string {
@@ -61,8 +75,8 @@ func (p *processor) Process(ctx context.Context, items <-chan ScannerResult, ech
 	logx.As().Debug().Msg("Processing stopped")
 }
 
-func (p *processor) applyDelayBeforeUpload(ctx context.Context) {
-	timer := time.NewTimer(p.delayBeforeUpload)
+func (p *processor) applyDelay(ctx context.Context, delay time.Duration) {
+	timer := time.NewTimer(delay)
 	defer timer.Stop() // Ensure the timer is stopped to release resources
 
 	select {
@@ -70,6 +84,71 @@ func (p *processor) applyDelayBeforeUpload(ctx context.Context) {
 		// proceed after delay
 	case <-ctx.Done():
 		logx.As().Warn().Msg("Processor context cancelled during delay before upload")
+	}
+}
+
+func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker ScannerResult) error {
+	// apply a delay to allow flushing data files before checking marker file
+	if p.flushDelay > 0 {
+		p.applyDelay(ctx, p.flushDelay)
+	}
+
+	// if the marker file is already larger than the minimum size, we can skip waiting
+	if marker.Info != nil && marker.Info.Size() > p.markerCheckConfig.minSize {
+		logx.As().Debug().
+			Str("marker", marker.Path).
+			Int64("size", marker.Info.Size()).
+			Int64("min_size", p.markerCheckConfig.minSize).
+			Msg("Marker file is ready for processing already, no need to wait")
+		return nil
+	}
+
+	// we will check the marker file size until it reaches the minimum size or we reach the maximum number of attempts
+	attempts := 0
+	markerPath := marker.Path
+	for {
+		select {
+		case <-ctx.Done():
+			logx.As().Warn().Msg("Processor context cancelled while waiting for marker file to be ready")
+			return nil
+		default:
+			if attempts >= p.markerCheckConfig.maxAttempts {
+				logx.As().Warn().
+					Str("marker", markerPath).
+					Int("attempts", attempts).
+					Int("max_attempts", p.markerCheckConfig.maxAttempts).
+					Msg("Marker file is not ready after maximum attempts, continuing with upload anyway")
+				return nil // even if the marker file size does not reach the minimum size, we continue with upload
+			}
+
+			info, err := os.Stat(markerPath)
+			if err == nil {
+				if info.Size() >= p.markerCheckConfig.minSize {
+					logx.As().Debug().
+						Str("marker", markerPath).
+						Int64("size", info.Size()).
+						Int64("min_size", p.markerCheckConfig.minSize).
+						Int("attempts", attempts).
+						Int("max_attempts", p.markerCheckConfig.maxAttempts).
+						Msg("Marker file is ready for processing")
+					return nil
+				}
+
+				logx.As().Warn().
+					Str("marker", markerPath).
+					Int64("size", info.Size()).
+					Int64("min_size", p.markerCheckConfig.minSize).
+					Int("attempts", attempts).
+					Int("max_attempts", p.markerCheckConfig.maxAttempts).
+					Msg("Marker file is not ready, waiting for it to reach minimum size")
+			} else {
+				// this can happen if the file was removed
+				return fmt.Errorf("marker file doesn't exist %s: %w", markerPath, err)
+			}
+
+			p.applyDelay(ctx, p.markerCheckConfig.checkInterval)
+			attempts++
+		}
 	}
 }
 
@@ -110,6 +189,15 @@ func (p *processor) upload(ctx context.Context, items <-chan ScannerResult) <-ch
 					continue
 				}
 
+				err := p.waitForMarkerFileToBeReady(ctx, item)
+				if err != nil {
+					logx.As().Warn().
+						Err(err).
+						Str("marker", item.Path).
+						Msg("Failed to wait for marker file to be ready, skipping upload")
+					continue // skip this file if it is not ready
+				}
+
 				stored := make(chan StorageResult) // shared channel to receive storage results, closed after all storages are done
 				pr := ProcessorResult{
 					Error:  nil,
@@ -117,10 +205,7 @@ func (p *processor) upload(ctx context.Context, items <-chan ScannerResult) <-ch
 					Result: make(map[string]*StorageResult),
 				}
 
-				logx.As().Debug().Str("marker", item.Path).Msg("Processor processing marker file")
-				if p.delayBeforeUpload > 0 {
-					p.applyDelayBeforeUpload(ctx)
-				}
+				logx.As().Info().Str("marker", item.Path).Msg("Processor processing marker file")
 
 				// parallel upload
 				var wg sync.WaitGroup
@@ -261,19 +346,36 @@ func (p *processor) prepareRemovalCandidates(resp ProcessorResult) []string {
 }
 
 func NewProcessor(id string, storages []Storage, pc *config.ProcessorConfig) (Processor, error) {
-	delay := DefaultDelayBeforeUpload
+	flushDelay := DefaultDelayBeforeUpload
 	var err error
-	if pc.DelayBeforeUpload != "" {
-		delay, err = time.ParseDuration(pc.DelayBeforeUpload)
+	if pc.FlushDelay != "" {
+		flushDelay, err = time.ParseDuration(pc.FlushDelay)
 		if err != nil {
-			return nil, fmt.Errorf("failed to parse delayBeforeUpload: %w", err)
+			return nil, fmt.Errorf("failed to parse flushDelay: %w", err)
 		}
 	}
 
-	return newProcessor(id, storages, pc.FileExtensions, delay)
+	mc := markerCheckConfig{
+		checkInterval: DefaultMarkerFileCheckInterval,
+		maxAttempts:   DefaultMarkerFileCheckMaxAttempts,
+		minSize:       DefaultMarkerFileCheckMinSize,
+	}
+
+	if pc.MarkerCheckConfig != nil {
+		if pc.MarkerCheckConfig.CheckInterval == "" {
+			mc.checkInterval, err = time.ParseDuration(pc.MarkerCheckConfig.CheckInterval)
+			if err != nil {
+				return nil, fmt.Errorf("failed to parse marker file check interval: %w", err)
+			}
+		}
+		mc.minSize = pc.MarkerCheckConfig.MinSize
+		mc.maxAttempts = pc.MarkerCheckConfig.MaxAttempts
+	}
+
+	return newProcessor(id, storages, pc.FileExtensions, flushDelay, mc)
 }
 
-func newProcessor(id string, storages []Storage, fileExtensions []string, delayBeforeUpload time.Duration) (*processor, error) {
+func newProcessor(id string, storages []Storage, fileExtensions []string, flushDelay time.Duration, mc markerCheckConfig) (*processor, error) {
 	// if pattern contains '*' or '?' in fileExtensions, it is not a supported pattern. We only allow extension like .rcd_sig without * or ?
 	if len(fileExtensions) > 0 {
 		for _, ext := range fileExtensions {
@@ -285,8 +387,9 @@ func newProcessor(id string, storages []Storage, fileExtensions []string, delayB
 
 	return &processor{
 		id:                id,
-		delayBeforeUpload: delayBeforeUpload,
 		storages:          storages,
 		fileExtensions:    fileExtensions,
+		flushDelay:        flushDelay,
+		markerCheckConfig: mc,
 	}, nil
 }
