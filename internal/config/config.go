@@ -22,6 +22,7 @@ type Config struct {
 
 // PipelineConfig holds the configuration for a single pipeline.
 type PipelineConfig struct {
+	Enabled bool
 	// Name is the name of the pipeline.
 	Name string
 	// Description provides a brief description of the pipeline.

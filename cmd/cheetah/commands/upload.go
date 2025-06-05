@@ -50,6 +50,10 @@ func runUpload(ctx context.Context) {
 
 	var wg sync.WaitGroup
 	for _, pipeline := range config.Get().Pipelines {
+		if pipeline.Enabled == false {
+			continue
+		}
+	
 		// Create scanner
 		scanner, err := core.NewScanner(fmt.Sprintf("scanner-%s", pipeline.Name),
 			pipeline.Scanner.Directory, pipeline.Scanner.Pattern, pipeline.Scanner.BatchSize)
