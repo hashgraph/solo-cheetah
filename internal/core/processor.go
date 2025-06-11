@@ -257,15 +257,6 @@ func (p *processor) upload(ctx context.Context, items <-chan ScannerResult) <-ch
 				case <-ctx.Done():
 					return
 				}
-
-				// fail fast if any storage operation failed
-				if pr.Error != nil {
-					logx.As().Warn().
-						Err(pr.Error).
-						Str("processor", p.Info()).
-						Str("marker", item.Path).
-						Msg("One or more storage sync operation has failed; stopping file upload...")
-				}
 			}
 		}
 	}()
@@ -306,6 +297,14 @@ func (p *processor) remove(ctx context.Context, stored <-chan ProcessorResult) <
 				return
 			default:
 				if resp.Error != nil {
+					if resp.Error != nil {
+						logx.As().Warn().
+							Err(resp.Error).
+							Str("processor", p.Info()).
+							Str("marker", resp.Path).
+							Msg("One or more storage sync operation has failed. Skipping file removal")
+					}
+
 					select {
 					case sch <- resp.Error:
 					case <-ctx.Done():
