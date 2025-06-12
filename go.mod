@@ -3,7 +3,7 @@ module golang.hedera.com/solo-cheetah
 go 1.24.2
 
 require (
-	github.com/minio/minio-go/v7 v7.0.92
+	github.com/minio/minio-go/v7 v7.0.93
 	github.com/pkg/errors v0.9.1
 	github.com/rs/zerolog v1.34.0
 	github.com/spf13/cobra v1.9.1
