@@ -17,7 +17,7 @@ import (
 type mockStorage struct {
 	id          string
 	storageType string
-	putFunc     func(ctx context.Context, item ScannerResult, stored chan<- StorageResult)
+	putFunc     func(ctx context.Context, item ScannerResult, candidates []string, stored chan<- StorageResult)
 }
 
 func (m *mockStorage) Info() string {
@@ -30,7 +30,7 @@ func (m *mockStorage) Type() string {
 
 func (m *mockStorage) Put(ctx context.Context, item ScannerResult, candidates []string, stored chan<- StorageResult) {
 	if m.putFunc != nil {
-		m.putFunc(ctx, item, stored)
+		m.putFunc(ctx, item, candidates, stored)
 	} else {
 		// Default behavior for testing
 		stored <- StorageResult{
@@ -123,15 +123,16 @@ func TestProcess_Upload_Failure(t *testing.T) {
 
 	// Execute the upload function
 	storages := []Storage{
-		&mockStorage{id: "mock-storage-1", storageType: "S3", putFunc: func(ctx context.Context, item ScannerResult, stored chan<- StorageResult) {
-			// Default behavior for testing
-			stored <- StorageResult{
-				Error:      fmt.Errorf("failed to upload"),
-				MarkerPath: item.Path,
-				Type:       "S3",
-				Handler:    "mock-storage-1",
-			}
-		}},
+		&mockStorage{id: "mock-storage-1", storageType: "S3",
+			putFunc: func(ctx context.Context, item ScannerResult, candidates []string, stored chan<- StorageResult) {
+				// Default behavior for testing
+				stored <- StorageResult{
+					Error:      fmt.Errorf("failed to upload"),
+					MarkerPath: item.Path,
+					Type:       "S3",
+					Handler:    "mock-storage-1",
+				}
+			}},
 	}
 	fileExtensions := []string{".txt"}
 	delay := time.Millisecond * 150

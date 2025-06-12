@@ -40,7 +40,7 @@ func FindCandidateFiles(marker string, fileExtensions []string) ([]string, error
 			return nil, fmt.Errorf("failed to glob pattern '%s': %w", candidatePattern, err)
 		}
 
-		logx.As().Debug().
+		logx.As().Trace().
 			Str("pattern", candidatePattern).
 			Str("matches", fmt.Sprintf("%+v", matches)).
 			Msg("Checked candidate file pattern")

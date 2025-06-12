@@ -112,7 +112,7 @@ func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker Scann
 			Str("marker", marker.Path).
 			Int64("size", marker.Info.Size()).
 			Int64("min_size", p.markerCheckConfig.minSize).
-			Msg("MarkerPath file is ready for processing already, no need to wait")
+			Msg("Marker file is ready for processing already, no need to wait")
 		return marker.Info, nil
 	}
 
