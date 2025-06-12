@@ -81,7 +81,7 @@ type ProcessorResult struct {
 type Storage interface {
 	Info() string
 	Type() string
-	Put(ctx context.Context, item ScannerResult, stored chan<- StorageResult)
+	Put(ctx context.Context, item ScannerResult, candidates []string, stored chan<- StorageResult)
 }
 
 // StorageResult represents the result of a file storage operation.

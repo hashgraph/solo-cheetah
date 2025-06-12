@@ -2,13 +2,11 @@ package storage
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"golang.hedera.com/solo-cheetah/internal/core"
+	"golang.hedera.com/solo-cheetah/internal/utils"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
-	"path/filepath"
-	"strings"
 	"sync"
 )
 
@@ -17,18 +15,16 @@ import (
 // Fields:
 //   - id: A unique identifier for the handler.
 //   - storageType: The type of storage (e.g., "S3", "Local").
-//   - fileExtensions: A list of file extensions to handle.
 //   - pathPrefix: The prefix for the destination path.
 //   - preSync: A function to validate or prepare the destination before syncing.
 //   - syncFile: A function to handle the actual file synchronization.
 type handler struct {
-	id             string
-	storageType    string
-	fileExtensions []string
-	rootDir        string
-	pathPrefix     string
-	preSync        func(ctx context.Context) error
-	syncFile       func(ctx context.Context, src string, dest string) (*core.UploadInfo, error)
+	id          string
+	storageType string
+	rootDir     string
+	pathPrefix  string
+	preSync     func(ctx context.Context) error
+	syncFile    func(ctx context.Context, src string, dest string) (*core.UploadInfo, error)
 }
 
 // Info returns the unique identifier of the handler.
@@ -47,7 +43,7 @@ func (h *handler) Type() string {
 //   - ctx: The context for managing request deadlines and cancellations.
 //   - marker: The file to be uploaded.
 //   - stored: A channel to send the result of the storage operation.
-func (h *handler) Put(ctx context.Context, marker core.ScannerResult, stored chan<- core.StorageResult) {
+func (h *handler) Put(ctx context.Context, marker core.ScannerResult, candidates []string, stored chan<- core.StorageResult) {
 	log := logx.As().With().
 		Str("marker", marker.Path).
 		Str("storage_type", h.Type()).
@@ -57,7 +53,7 @@ func (h *handler) Put(ctx context.Context, marker core.ScannerResult, stored cha
 	log.Debug().Msg("Uploading candidate file")
 
 	var dest []string
-	uploadResults, err := h.runParallel(ctx, marker.Path, h.fileExtensions)
+	uploadResults, err := h.runParallel(ctx, marker.Path, candidates)
 	if err == nil {
 		for _, r := range uploadResults {
 			dest = append(dest, r.Dest)
@@ -85,13 +81,6 @@ func (h *handler) Put(ctx context.Context, marker core.ScannerResult, stored cha
 	}
 }
 
-func (h *handler) computeDestinationPath(srcDir string, fileName string, ext string) string {
-	subDirs := strings.TrimPrefix(srcDir, h.rootDir)
-	destDir := filepath.Join(h.pathPrefix, subDirs)
-	dest := fsx.CombineFilePath(destDir, fileName, ext)
-	return dest
-}
-
 // runParallel synchronizes multiple files in parallel based on the provided extensions.
 //
 // The list of candidate extensions should not be too many as it uses separate goroutines to process each file extension
@@ -103,41 +92,33 @@ func (h *handler) computeDestinationPath(srcDir string, fileName string, ext str
 // Parameters:
 //   - ctx: The context for managing request deadlines and cancellations.
 //   - markerFile: The base file to be synchronized.
-//   - candidateExtensions: A list of file extensions to process.
 //
 // Returns:
 //   - A slice of UploadInfo containing details of the uploaded files.
 //   - An error if any file fails to upload.
-func (h *handler) runParallel(ctx context.Context, markerFile string, candidateExtensions []string) ([]*core.UploadInfo, error) {
-	if markerFile == "" || len(candidateExtensions) == 0 {
-		return nil, errors.New("invalid marker file or candidate extensions")
-	}
-
+func (h *handler) runParallel(ctx context.Context, markerFile string, candidates []string) ([]*core.UploadInfo, error) {
 	if h.preSync != nil {
 		if err := h.preSync(ctx); err != nil {
 			return nil, fmt.Errorf("pre-sync validation failed: %w", err)
 		}
 	}
 
-	srcDir, fileName, _ := fsx.SplitFilePath(markerFile)
 	var results []*core.UploadInfo
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	errChan := make(chan error, len(candidateExtensions))
+	errChan := make(chan error, len(candidates))
 
-	for _, ext := range candidateExtensions {
+	for _, candidate := range candidates {
+		if _, exists := fsx.PathExists(candidate); !exists {
+			errChan <- fmt.Errorf("candidate file is missing, failed to upload file %s in %s", candidate, h.Type())
+		}
+
+		bucketDest := utils.ComputeDestinationBucketPath(h.rootDir, candidate, h.pathPrefix)
+
 		wg.Add(1)
-		go func(ext string) {
+		go func(src string, dst string) {
 			defer wg.Done()
-			src := fsx.CombineFilePath(srcDir, fileName, ext)
-			if _, exists := fsx.PathExists(src); !exists {
-				errChan <- fmt.Errorf("candidate file is missing, failed to upload file %s in %s", src, h.Type())
-				return
-			}
-
-			dest := h.computeDestinationPath(srcDir, fileName, ext)
-
-			result, err := h.syncFile(ctx, src, dest)
+			result, err := h.syncFile(ctx, src, dst)
 			if err != nil {
 				errChan <- fmt.Errorf("failed to upload file %s in %s: %w", src, h.Type(), err)
 				return
@@ -146,7 +127,7 @@ func (h *handler) runParallel(ctx context.Context, markerFile string, candidateE
 			mu.Lock()
 			results = append(results, result)
 			mu.Unlock()
-		}(ext)
+		}(candidate, bucketDest)
 	}
 
 	wg.Wait()

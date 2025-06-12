@@ -8,6 +8,7 @@ import (
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/internal/core"
 	"golang.hedera.com/solo-cheetah/internal/storage"
+	"golang.hedera.com/solo-cheetah/internal/utils"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"os"
 	"path"
@@ -85,7 +86,10 @@ func (h *s3TestHandler) upload(t *testing.T, handler core.Storage, files []strin
 	go func() {
 		defer close(stored)
 		for _, file := range files {
-			handler.Put(context.Background(), core.ScannerResult{Path: file}, stored)
+			_, _, ext := fsx.SplitFilePath(file)
+			candidates, err := utils.FindCandidateFiles(file, []string{ext})
+			require.NoError(t, err)
+			handler.Put(context.Background(), core.ScannerResult{Path: file}, candidates, stored)
 		}
 	}()
 
@@ -106,7 +110,7 @@ func TestS3_Put_Missing_File_Error(t *testing.T) {
 	err = h.initClient(t, pipeline.Processor.Storage.S3, pipeline.Processor.Retry)
 	require.NoError(t, err)
 
-	handler, err := storage.NewS3("s3-1", *h.bucketConfig, *h.retryConfig, filesDir, []string{".txt"})
+	handler, err := storage.NewS3("s3-1", *h.bucketConfig, *h.retryConfig, filesDir)
 	require.NoError(t, err)
 
 	file1 := h.createMockFile(t, path.Join(h.filesDir, "file1.txt"))
@@ -148,7 +152,7 @@ func TestS3_Put(t *testing.T) {
 	err = h.initClient(t, pipeline.Processor.Storage.S3, pipeline.Processor.Retry)
 	require.NoError(t, err)
 
-	handler, err := storage.NewS3("s3-1", *h.bucketConfig, *h.retryConfig, filesDir, []string{".txt"})
+	handler, err := storage.NewS3("s3-1", *h.bucketConfig, *h.retryConfig, filesDir)
 	require.NoError(t, err)
 
 	file1 := h.createMockFile(t, path.Join(h.filesDir, "file1.txt"))
@@ -183,7 +187,7 @@ func TestGCS_Put(t *testing.T) {
 	err = h.initClient(t, pipeline.Processor.Storage.GCS, pipeline.Processor.Retry)
 	require.NoError(t, err)
 
-	handler, err := storage.NewGCSWithS3("gcs-1", *h.bucketConfig, *h.retryConfig, filesDir, []string{".txt"})
+	handler, err := storage.NewGCSWithS3("gcs-1", *h.bucketConfig, *h.retryConfig, filesDir)
 	require.NoError(t, err)
 
 	file1 := h.createMockFile(t, path.Join(h.filesDir, "file1.txt"))

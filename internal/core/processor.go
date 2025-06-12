@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"golang.hedera.com/solo-cheetah/internal/config"
+	"golang.hedera.com/solo-cheetah/internal/utils"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"os"
+	"sort"
 	"sync"
 	"time"
 )
@@ -172,7 +174,7 @@ func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker Scann
 //
 // Parameters:
 //   - ctx: The context used to manage cancellation and timeouts for the upload process.
-//   - items: A channel that streams the files to be uploaded.
+//   - items: A channel that streams the marker files to be processed.
 //
 // Returns:
 //   - A channel of ProcessorResult, which contains the results of the upload operations for each file.
@@ -187,27 +189,27 @@ func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker Scann
 // Notes:
 //   - The returned channel is closed after all files have been processed or the context is cancelled.
 //   - fail fast if any storage operation failed
-func (p *processor) upload(ctx context.Context, items <-chan ScannerResult) <-chan ProcessorResult {
+func (p *processor) upload(ctx context.Context, markers <-chan ScannerResult) <-chan ProcessorResult {
 	logx.As().Debug().Msg("Processor starting")
 
 	processed := make(chan ProcessorResult)
 	go func() {
 		defer close(processed)
-		for item := range items {
+		for marker := range markers {
 			select {
 			case <-ctx.Done():
 				logx.As().Warn().Msg("Processor context cancelled, stopping uploading files")
 			default:
-				if _, exists := fsx.PathExists(item.Path); !exists {
+				if _, exists := fsx.PathExists(marker.Path); !exists {
 					continue
 				}
 
 				var err error
-				item.Info, err = p.waitForMarkerFileToBeReady(ctx, item)
+				marker.Info, err = p.waitForMarkerFileToBeReady(ctx, marker)
 				if err != nil {
 					logx.As().Warn().
 						Err(err).
-						Str("marker", item.Path).
+						Str("marker", marker.Path).
 						Msg("Failed to wait for marker file to be ready, skipping upload")
 					continue // skip this file if it is not ready
 				}
@@ -215,13 +217,22 @@ func (p *processor) upload(ctx context.Context, items <-chan ScannerResult) <-ch
 				stored := make(chan StorageResult) // shared channel to receive storage results, closed after all storages are done
 				pr := ProcessorResult{
 					Error:  nil,
-					Path:   item.Path,
+					Path:   marker.Path,
 					Result: make(map[string]*StorageResult),
 				}
 
+				candidates, err := p.prepareUploadCandidates(marker.Path)
+				if err != nil {
+					logx.As().Warn().
+						Err(err).
+						Str("marker", marker.Path).
+						Msg("Failed to prepare upload candidates, skipping upload")
+					continue // skip this file if we cannot prepare candidates
+				}
+
 				logx.As().Info().
-					Str("marker", item.Path).
-					Int64("size", item.Info.Size()).
+					Str("marker", marker.Path).
+					Int64("size", marker.Info.Size()).
 					Msg("Processor processing marker file")
 
 				// parallel upload
@@ -230,7 +241,7 @@ func (p *processor) upload(ctx context.Context, items <-chan ScannerResult) <-ch
 					wg.Add(1)
 					go func(s Storage) {
 						defer wg.Done()
-						s.Put(ctx, item, stored)
+						s.Put(ctx, marker, candidates, stored)
 					}(storage)
 				}
 
@@ -343,20 +354,31 @@ func (p *processor) remove(ctx context.Context, stored <-chan ProcessorResult) <
 	return sch
 }
 
-func (p *processor) prepareRemovalCandidates(resp ProcessorResult) []string {
-	uniqueCandidates := make(map[string]bool)
-	uniqueCandidates[resp.Path] = true
+func (p *processor) prepareUploadCandidates(marker string) ([]string, error) {
+	return utils.FindCandidateFiles(marker, p.fileExtensions)
+}
 
-	dir, fileName, _ := fsx.SplitFilePath(resp.Path)
-	for _, ext := range p.fileExtensions {
-		path := fsx.CombineFilePath(dir, fileName, ext)
-		uniqueCandidates[path] = true
+func (p *processor) prepareRemovalCandidates(resp ProcessorResult) []string {
+	uniqueCandidates := make(map[string]struct{})
+	uniqueCandidates[resp.Path] = struct{}{}
+
+	for _, storageResult := range resp.Result {
+		if storageResult.Error != nil {
+			continue // skip removal if there was an error
+		}
+		for _, dest := range storageResult.Dest {
+			if dest != "" {
+				uniqueCandidates[dest] = struct{}{}
+			}
+		}
 	}
 
-	var removalCandidates []string
+	removalCandidates := make([]string, 0, len(uniqueCandidates))
 	for path := range uniqueCandidates {
 		removalCandidates = append(removalCandidates, path)
 	}
+
+	sort.Strings(removalCandidates) // ensure deterministic order
 
 	return removalCandidates
 }
@@ -392,15 +414,6 @@ func NewProcessor(id string, storages []Storage, pc *config.ProcessorConfig) (Pr
 }
 
 func newProcessor(id string, storages []Storage, fileExtensions []string, flushDelay time.Duration, mc markerCheckConfig) (*processor, error) {
-	// if pattern contains '*' or '?' in fileExtensions, it is not a supported pattern. We only allow extension like .rcd_sig without * or ?
-	if len(fileExtensions) > 0 {
-		for _, ext := range fileExtensions {
-			if !config.IsValidExtension(ext) {
-				return nil, fmt.Errorf("invalid file extension '%s'. use file extension without * or regex characters; i.e. '.rcd.gz'", ext)
-			}
-		}
-	}
-
 	return &processor{
 		id:                id,
 		storages:          storages,

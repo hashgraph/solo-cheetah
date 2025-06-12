@@ -166,6 +166,10 @@ func Initialize(path string) error {
 
 // initializeNestedStructs ensures all nested structs are initialized.
 func initializeNestedStructs() {
+	if config.Profiling == nil {
+		config.Profiling = &sniff.ProfilingConfig{Enabled: false}
+	}
+
 	for _, pipeline := range config.Pipelines {
 		if pipeline.Scanner == nil {
 			pipeline.Scanner = &ScannerConfig{}
@@ -256,6 +260,16 @@ func Get() Config {
 	return config
 }
 
-func Set(c *Config) {
+func Set(c *Config) error {
 	config = *c
+	initializeNestedStructs()
+
+	// Set values for the pipeline configuration using env vars.
+	// We need this because currently viper won't override the array configuration elements using the env vars.
+	err := overridePipelineConfigWithEnvVars()
+	if err != nil {
+		return err
+	}
+
+	return nil
 }

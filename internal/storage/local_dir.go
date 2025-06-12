@@ -155,10 +155,9 @@ func NewLocalDir(id string, config config.LocalDirConfig, retryConfig config.Ret
 func newLocalDir(id string, config config.LocalDirConfig, retryConfig config.RetryConfig, rootDir string, fileExtensions []string) (*localDirectoryHandler, error) {
 	l := &localDirectoryHandler{
 		handler: &handler{
-			id:             id,
-			storageType:    TypeLocalDir,
-			fileExtensions: fileExtensions,
-			rootDir:        rootDir,
+			id:          id,
+			storageType: TypeLocalDir,
+			rootDir:     rootDir,
 		},
 		dirConfig:   config,
 		retryConfig: retryConfig,

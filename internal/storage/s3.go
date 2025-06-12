@@ -204,7 +204,7 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 }
 
 // newS3Handler initializes a new S3 handler with the provided configuration and retry settings.
-func newS3Handler(id string, storageType string, bucketConfig config.BucketConfig, retryConfig config.RetryConfig, rootDir string, fileExtensions []string) (*s3Handler, error) {
+func newS3Handler(id string, storageType string, bucketConfig config.BucketConfig, retryConfig config.RetryConfig, rootDir string) (*s3Handler, error) {
 	if err := config.ValidateBucketConfig(bucketConfig); err != nil {
 		logx.As().Error().
 			Str("storage_type", storageType).
@@ -233,11 +233,10 @@ func newS3Handler(id string, storageType string, bucketConfig config.BucketConfi
 
 	s3 := &s3Handler{
 		handler: &handler{
-			id:             id,
-			storageType:    storageType,
-			fileExtensions: fileExtensions,
-			pathPrefix:     bucketConfig.Prefix,
-			rootDir:        rootDir,
+			id:          id,
+			storageType: storageType,
+			pathPrefix:  bucketConfig.Prefix,
+			rootDir:     rootDir,
 		},
 		client:       &minioClientWrapper{client: client},
 		bucketConfig: bucketConfig,
@@ -261,11 +260,11 @@ func newS3Handler(id string, storageType string, bucketConfig config.BucketConfi
 }
 
 // NewS3 creates a new S3 storage handler.
-func NewS3(id string, bucketConfig config.BucketConfig, retryConfig config.RetryConfig, rootDir string, fileExtensions []string) (core.Storage, error) {
-	return newS3Handler(id, TypeS3, bucketConfig, retryConfig, rootDir, fileExtensions)
+func NewS3(id string, bucketConfig config.BucketConfig, retryConfig config.RetryConfig, rootDir string) (core.Storage, error) {
+	return newS3Handler(id, TypeS3, bucketConfig, retryConfig, rootDir)
 }
 
 // NewGCSWithS3 creates a new GCS storage handler using the S3-compatible API.
-func NewGCSWithS3(id string, bucketConfig config.BucketConfig, retryConfig config.RetryConfig, rootDir string, fileExtensions []string) (core.Storage, error) {
-	return newS3Handler(id, TypeGCS, bucketConfig, retryConfig, rootDir, fileExtensions)
+func NewGCSWithS3(id string, bucketConfig config.BucketConfig, retryConfig config.RetryConfig, rootDir string) (core.Storage, error) {
+	return newS3Handler(id, TypeGCS, bucketConfig, retryConfig, rootDir)
 }

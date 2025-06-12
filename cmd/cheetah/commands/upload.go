@@ -122,7 +122,7 @@ func prepareProcessors(pc *config.PipelineConfig) ([]core.Processor, error) {
 
 		if pc.Processor.Storage.S3.Enabled {
 			s3, err := storage.NewS3(fmt.Sprintf("s3-%d-%s", i, pc.Name),
-				*pc.Processor.Storage.S3, *pc.Processor.Retry, pc.Scanner.Directory, pc.Processor.FileExtensions)
+				*pc.Processor.Storage.S3, *pc.Processor.Retry, pc.Scanner.Directory)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create S3 storage: %w", err)
 			}
@@ -132,7 +132,7 @@ func prepareProcessors(pc *config.PipelineConfig) ([]core.Processor, error) {
 
 		if pc.Processor.Storage.GCS.Enabled {
 			gcs, err := storage.NewGCSWithS3(fmt.Sprintf("gcs-%d-%s", i, pc.Name),
-				*pc.Processor.Storage.GCS, *pc.Processor.Retry, pc.Scanner.Directory, pc.Processor.FileExtensions)
+				*pc.Processor.Storage.GCS, *pc.Processor.Retry, pc.Scanner.Directory)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create GCS storage: %w", err)
 			}

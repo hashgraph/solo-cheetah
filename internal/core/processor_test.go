@@ -28,7 +28,7 @@ func (m *mockStorage) Type() string {
 	return m.storageType
 }
 
-func (m *mockStorage) Put(ctx context.Context, item ScannerResult, stored chan<- StorageResult) {
+func (m *mockStorage) Put(ctx context.Context, item ScannerResult, candidates []string, stored chan<- StorageResult) {
 	if m.putFunc != nil {
 		m.putFunc(ctx, item, stored)
 	} else {
@@ -150,33 +150,6 @@ func TestProcess_Upload_Failure(t *testing.T) {
 	}
 
 	assert.Equal(t, 2, totalResults)
-}
-
-func TestProcessor_PrepareRemovalCandidates(t *testing.T) {
-	// Setup: Create a processor with specific file extensions
-	fileExtensions := []string{".rcd_sig", ".rcd", ".log"}
-	p := &processor{
-		id:             "test-processor",
-		fileExtensions: fileExtensions,
-	}
-
-	// Mock ProcessorResult
-	resp := ProcessorResult{
-		Path: "/tmp/testfile.rcd_sig",
-	}
-
-	// Call prepareRemovalCandidates
-	candidates := p.prepareRemovalCandidates(resp)
-
-	// Expected removal candidates
-	expectedCandidates := []string{
-		"/tmp/testfile.rcd_sig",
-		"/tmp/testfile.rcd",
-		"/tmp/testfile.log",
-	}
-
-	// Verify the results
-	assert.ElementsMatch(t, expectedCandidates, candidates)
 }
 
 func TestProcess_Remove_Success(t *testing.T) {
@@ -380,4 +353,61 @@ func TestProcessor_WaitForMarkerFileToBeReady_MaxAttempts(t *testing.T) {
 
 	require.NoError(t, err, "Should not return error, just continue after maxAttempts")
 	require.GreaterOrEqual(t, elapsed, 20*time.Millisecond, "Should wait for at least two intervals")
+}
+
+func TestProcessor_PrepareRemovalCandidates_DeduplicationAndOrder(t *testing.T) {
+	p := &processor{}
+
+	resp := ProcessorResult{
+		Path: "/tmp/file1.txt",
+		Result: map[string]*StorageResult{
+			"s3": {
+				Dest:  []string{"/tmp/file1.txt", "/tmp/file2.txt"},
+				Error: nil,
+			},
+			"gcs": {
+				Dest:  []string{"/tmp/file2.txt", "/tmp/file3.txt"},
+				Error: nil,
+			},
+		},
+	}
+
+	got := p.prepareRemovalCandidates(resp)
+	want := []string{"/tmp/file1.txt", "/tmp/file2.txt", "/tmp/file3.txt"}
+	assert.Equal(t, want, got)
+}
+
+func TestProcessor_PrepareRemovalCandidates_SkipErroredStorage(t *testing.T) {
+	p := &processor{}
+
+	resp := ProcessorResult{
+		Path: "/tmp/file1.txt",
+		Result: map[string]*StorageResult{
+			"s3": {
+				Dest:  []string{"/tmp/file2.txt"},
+				Error: fmt.Errorf("upload failed"),
+			},
+			"gcs": {
+				Dest:  []string{"/tmp/file3.txt"},
+				Error: nil,
+			},
+		},
+	}
+
+	got := p.prepareRemovalCandidates(resp)
+	want := []string{"/tmp/file1.txt", "/tmp/file3.txt"}
+	assert.Equal(t, want, got)
+}
+
+func TestProcessor_PrepareRemovalCandidates_EmptyResult(t *testing.T) {
+	p := &processor{}
+
+	resp := ProcessorResult{
+		Path:   "/tmp/file1.txt",
+		Result: map[string]*StorageResult{},
+	}
+
+	got := p.prepareRemovalCandidates(resp)
+	want := []string{"/tmp/file1.txt"}
+	assert.Equal(t, want, got)
 }

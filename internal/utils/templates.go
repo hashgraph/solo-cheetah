@@ -1,0 +1,60 @@
+package utils
+
+import (
+	"bytes"
+	"fmt"
+	"golang.hedera.com/solo-cheetah/pkg/fsx"
+	"path/filepath"
+	"strings"
+	"text/template"
+)
+
+// TplVarFilePrefix is the template variable used to represent the file prefix in file extension patterns.
+const TplVarFilePrefix = "filePrefix"
+
+// FindCandidateFiles searches for files matching the specified patterns based on the provided marker.
+func FindCandidateFiles(marker string, fileExtensions []string) ([]string, error) {
+	if len(fileExtensions) == 0 {
+		return []string{}, nil
+	}
+
+	markerDir, filePrefix, _ := fsx.SplitFilePath(marker)
+	var candidates []string
+	for _, tmplStr := range fileExtensions {
+		tmpl, err := template.New("pattern").Parse(tmplStr)
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse template for file extension '%s': %w", tmplStr, err)
+		}
+
+		var buf bytes.Buffer
+		err = tmpl.Execute(&buf, map[string]string{
+			TplVarFilePrefix: filePrefix,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("failed to execute template for file extension '%s': %w", tmplStr, err)
+		}
+
+		candidatePattern := strings.TrimSpace(buf.String())
+		matches, err := filepath.Glob(filepath.Join(markerDir, candidatePattern))
+		if err != nil {
+			return nil, fmt.Errorf("failed to glob pattern '%s': %w", candidatePattern, err)
+		}
+
+		for _, match := range matches {
+			candidates = append(candidates, match)
+		}
+	}
+
+	return candidates, nil
+}
+
+func ComputeDestinationBucketPath(rootDir string, srcFile string, bucketPathPrefix string) string {
+	srcDir, fileName, ext := fsx.SplitFilePath(srcFile)
+	relSubDirs, err := filepath.Rel(rootDir, srcDir)
+	if err != nil || relSubDirs == "." {
+		relSubDirs = ""
+	}
+	destDir := filepath.Join(bucketPathPrefix, relSubDirs)
+	dest := fsx.CombineFilePath(destDir, fileName, ext)
+	return dest
+}
