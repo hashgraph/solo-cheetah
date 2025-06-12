@@ -20,7 +20,7 @@ func (m *MockLogger) Info() *MockLogger {
 	return m
 }
 
-func (m *MockLogger) Debug() *MockLogger {
+func (m *MockLogger) Trace() *MockLogger {
 	return m
 }
 

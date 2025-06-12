@@ -20,14 +20,14 @@ type localDirectoryHandler struct {
 // ensureDirExists checks if the local directory exists. If it doesn't, it creates the directory.
 func (d *localDirectoryHandler) ensureDirExists(ctx context.Context) error {
 	if _, exists := fsx.PathExists(d.dirConfig.Path); exists {
-		logx.As().Debug().
+		logx.As().Trace().
 			Str("storage_type", d.Type()).
 			Str("path", d.dirConfig.Path).
 			Msg("Directory already exists and was previously checked")
 		return nil
 	}
 
-	logx.As().Debug().
+	logx.As().Trace().
 		Str("storage_type", d.Type()).
 		Str("path", d.dirConfig.Path).
 		Msg("Directory does not exist, creating it")
@@ -41,7 +41,7 @@ func (d *localDirectoryHandler) ensureDirExists(ctx context.Context) error {
 		return fmt.Errorf("failed to create directory: %w", err)
 	}
 
-	logx.As().Debug().
+	logx.As().Trace().
 		Str("storage_type", d.Type()).
 		Str("path", d.dirConfig.Path).
 		Msg("Directory created successfully")
@@ -82,7 +82,7 @@ func (d *localDirectoryHandler) syncWithDir(ctx context.Context, src string, des
 		}
 
 		if localChecksum == remoteChecksum {
-			logx.As().Debug().
+			logx.As().Trace().
 				Str("src", src).
 				Str("dest", destPath).
 				Str("md5", remoteChecksum).
@@ -94,7 +94,7 @@ func (d *localDirectoryHandler) syncWithDir(ctx context.Context, src string, des
 
 	destDir := filepath.Dir(destPath)
 	if _, exists := fsx.PathExists(destDir); !exists {
-		logx.As().Debug().
+		logx.As().Trace().
 			Str("storage_type", d.Type()).
 			Str("path", destDir).
 			Msg("Destination directory does not exist, creating it")
@@ -109,7 +109,7 @@ func (d *localDirectoryHandler) syncWithDir(ctx context.Context, src string, des
 		}
 	}
 
-	logx.As().Debug().
+	logx.As().Trace().
 		Str("src", src).
 		Str("dest", destPath).
 		Str("checksum", localChecksum).
@@ -130,6 +130,8 @@ func (d *localDirectoryHandler) syncWithDir(ctx context.Context, src string, des
 		Str("dest", destPath).
 		Str("checksum", localChecksum).
 		Str("storage_type", d.Type()).
+		Str("size", fmt.Sprintf("%d bytes", info.Size())).
+		Str("id", d.Info()).
 		Msg("File copied successfully to the local directory")
 
 	return d.prepareUploadInfo(src, destPath, localChecksum, info)
@@ -167,7 +169,7 @@ func newLocalDir(id string, config config.LocalDirConfig, retryConfig config.Ret
 	l.handler.preSync = l.ensureDirExists
 	l.handler.syncFile = l.syncWithDir
 
-	logx.As().Debug().
+	logx.As().Trace().
 		Str("id", l.Info()).
 		Str("storage_type", TypeLocalDir).
 		Str("path", config.Path).

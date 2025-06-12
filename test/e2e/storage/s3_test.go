@@ -126,7 +126,7 @@ func TestS3_Put_Missing_File_Error(t *testing.T) {
 			require.Contains(t, result.Error.Error(), "candidate file is missing")
 			found = true
 		} else {
-			require.True(t, result.Src != files[2], "Expected error for missing file, but got result: %v", result)
+			require.True(t, result.MarkerPath != files[2], "Expected error for missing file, but got result: %v", result)
 		}
 	}
 	require.True(t, found)

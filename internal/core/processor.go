@@ -47,7 +47,7 @@ func (p *processor) Info() string {
 //
 // Parameters:
 //   - ctx: The context used to manage cancellation and timeouts for the processing pipeline.
-//   - items: A channel that streams the files to be processed and uploaded.
+//   - markers: A channel that streams the files to be processed and uploaded.
 //   - ech: A channel to which errors encountered during processing are sent.
 //
 // Behavior:
@@ -57,11 +57,11 @@ func (p *processor) Info() string {
 //
 // Notes:
 //   - The function terminates processing if the context is canceled.
-func (p *processor) Process(ctx context.Context, items <-chan ScannerResult, ech chan<- error) {
-	logx.As().Debug().Msg("Processor starting")
+func (p *processor) Process(ctx context.Context, markers <-chan ScannerResult, ech chan<- error) {
+	logx.As().Trace().Msg("Processor starting")
 
 	// setup process pipeline
-	stored := p.upload(ctx, items)
+	stored := p.upload(ctx, markers)
 	sch := p.remove(ctx, stored)
 
 	// copy errors to channel
@@ -74,7 +74,7 @@ func (p *processor) Process(ctx context.Context, items <-chan ScannerResult, ech
 			}
 		}
 	}
-	logx.As().Debug().Msg("Processing stopped")
+	logx.As().Trace().Msg("Processing stopped")
 }
 
 func (p *processor) applyDelay(ctx context.Context, delay time.Duration) {
@@ -108,11 +108,11 @@ func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker Scann
 
 	// if the marker file is already larger than the minimum size, we can skip waiting
 	if marker.Info != nil && marker.Info.Size() > p.markerCheckConfig.minSize {
-		logx.As().Debug().
+		logx.As().Trace().
 			Str("marker", marker.Path).
 			Int64("size", marker.Info.Size()).
 			Int64("min_size", p.markerCheckConfig.minSize).
-			Msg("Marker file is ready for processing already, no need to wait")
+			Msg("MarkerPath file is ready for processing already, no need to wait")
 		return marker.Info, nil
 	}
 
@@ -132,20 +132,20 @@ func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker Scann
 					Str("marker", markerPath).
 					Int("attempts", attempts).
 					Int("max_attempts", p.markerCheckConfig.maxAttempts).
-					Msg("Marker file is not ready after maximum attempts, continuing with upload anyway")
+					Msg("MarkerPath file is not ready after maximum attempts, continuing with upload anyway")
 				return markerInfo, nil // even if the marker file size does not reach the minimum size, we continue with upload
 			}
 
 			markerInfo, err = os.Stat(markerPath)
 			if err == nil {
 				if markerInfo.Size() >= p.markerCheckConfig.minSize {
-					logx.As().Debug().
+					logx.As().Trace().
 						Str("marker", markerPath).
 						Int64("size", markerInfo.Size()).
 						Int64("min_size", p.markerCheckConfig.minSize).
 						Int("attempts", attempts).
 						Int("max_attempts", p.markerCheckConfig.maxAttempts).
-						Msg("Marker file is ready for processing")
+						Msg("MarkerPath file is ready for processing")
 					return markerInfo, nil
 				}
 
@@ -155,7 +155,7 @@ func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker Scann
 					Int64("min_size", p.markerCheckConfig.minSize).
 					Int("attempts", attempts).
 					Int("max_attempts", p.markerCheckConfig.maxAttempts).
-					Msg("Marker file is not ready, waiting for it to reach minimum size")
+					Msg("MarkerPath file is not ready, waiting for it to reach minimum size")
 			} else {
 				// this can happen if the file was removed
 				return nil, fmt.Errorf("marker file doesn't exist %s: %w", markerPath, err)
@@ -182,7 +182,7 @@ func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker Scann
 // Behavior:
 //   - For each file, the method checks if the file exists locally before processing.
 //   - Uploads are performed in parallel for all configured storage handlers using goroutines.
-//   - Results from all storage handlers are accumulated into a ProcessorResult object.
+//   - UploadResults from all storage handlers are accumulated into a ProcessorResult object.
 //   - If any storage operation fails, the first error is recorded in the ProcessorResult, and it returns from the method.
 //   - The method terminates processing if the context is canceled.
 //
@@ -190,7 +190,7 @@ func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker Scann
 //   - The returned channel is closed after all files have been processed or the context is cancelled.
 //   - fail fast if any storage operation failed
 func (p *processor) upload(ctx context.Context, markers <-chan ScannerResult) <-chan ProcessorResult {
-	logx.As().Debug().Msg("Processor starting")
+	logx.As().Trace().Msg("Processor upload starting")
 
 	processed := make(chan ProcessorResult)
 	go func() {
@@ -210,15 +210,17 @@ func (p *processor) upload(ctx context.Context, markers <-chan ScannerResult) <-
 					logx.As().Warn().
 						Err(err).
 						Str("marker", marker.Path).
+						Str("trace_id", marker.TraceId).
 						Msg("Failed to wait for marker file to be ready, skipping upload")
 					continue // skip this file if it is not ready
 				}
 
 				stored := make(chan StorageResult) // shared channel to receive storage results, closed after all storages are done
 				pr := ProcessorResult{
-					Error:  nil,
-					Path:   marker.Path,
-					Result: make(map[string]*StorageResult),
+					Error:   nil,
+					Path:    marker.Path,
+					TraceId: marker.TraceId,
+					Result:  make(map[string]*StorageResult),
 				}
 
 				candidates, err := p.prepareUploadCandidates(marker.Path)
@@ -226,13 +228,17 @@ func (p *processor) upload(ctx context.Context, markers <-chan ScannerResult) <-
 					logx.As().Warn().
 						Err(err).
 						Str("marker", marker.Path).
+						Str("trace_id", marker.TraceId).
 						Msg("Failed to prepare upload candidates, skipping upload")
 					continue // skip this file if we cannot prepare candidates
 				}
 
 				logx.As().Info().
 					Str("marker", marker.Path).
-					Int64("size", marker.Info.Size()).
+					Str("trace_id", marker.TraceId).
+					Int64("marker_file_size", marker.Info.Size()).
+					Str("file_extensions", fmt.Sprintf("%v", p.fileExtensions)).
+					Str("candidates", fmt.Sprintf("%v", candidates)).
 					Msg("Processor processing marker file")
 
 				// parallel upload
@@ -255,7 +261,7 @@ func (p *processor) upload(ctx context.Context, markers <-chan ScannerResult) <-
 				for resp := range stored {
 					if resp.Error != nil {
 						if pr.Error == nil {
-							pr.Error = fmt.Errorf("%s: %s", resp.Error, resp.Src) // set the first error
+							pr.Error = fmt.Errorf("%s: %s", resp.Error, resp.MarkerPath) // set the first error
 						}
 					}
 
@@ -303,6 +309,7 @@ func (p *processor) remove(ctx context.Context, stored <-chan ProcessorResult) <
 			case <-ctx.Done():
 				logx.As().Warn().
 					Str("marker", resp.Path).
+					Str("trace_id", resp.TraceId).
 					Str("processor", p.Info()).
 					Msg("Processor context cancelled, stopping file removal")
 				return
@@ -313,6 +320,7 @@ func (p *processor) remove(ctx context.Context, stored <-chan ProcessorResult) <
 							Err(resp.Error).
 							Str("processor", p.Info()).
 							Str("marker", resp.Path).
+							Str("trace_id", resp.TraceId).
 							Msg("One or more storage sync operation has failed. Skipping file removal")
 					}
 
@@ -328,6 +336,7 @@ func (p *processor) remove(ctx context.Context, stored <-chan ProcessorResult) <
 
 				logx.As().Info().
 					Str("marker", resp.Path).
+					Str("trace_id", resp.TraceId).
 					Str("processor", p.Info()).
 					Str("local_files", fmt.Sprintf("%v", removalCandidates)).
 					Msg("Processor processed marker file, removing local copies")
@@ -338,6 +347,7 @@ func (p *processor) remove(ctx context.Context, stored <-chan ProcessorResult) <
 						if err != nil {
 							logx.As().
 								Err(err).
+								Str("trace_id", resp.TraceId).
 								Str("path", pathToRemove).
 								Msg("Failed to remove file")
 							select {
@@ -346,6 +356,11 @@ func (p *processor) remove(ctx context.Context, stored <-chan ProcessorResult) <
 								return
 							}
 						}
+						logx.As().Info().
+							Str("path", pathToRemove).
+							Str("trace_id", resp.TraceId).
+							Str("processor", p.Info()).
+							Msg("Removed local file after successful upload")
 					}
 				}
 			}
@@ -366,9 +381,9 @@ func (p *processor) prepareRemovalCandidates(resp ProcessorResult) []string {
 		if storageResult.Error != nil {
 			continue // skip removal if there was an error
 		}
-		for _, dest := range storageResult.Dest {
-			if dest != "" {
-				uniqueCandidates[dest] = struct{}{}
+		for _, info := range storageResult.UploadResults {
+			if info != nil {
+				uniqueCandidates[info.Src] = struct{}{}
 			}
 		}
 	}

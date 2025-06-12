@@ -88,7 +88,7 @@ func (s *Sniffer) Start(ctx context.Context) error {
 
 	go func() {
 		<-ctx.Done() // check if the parent context is canceled
-		logx.As().Debug().Msg("Context canceled, stopping profiling data capture...")
+		logx.As().Trace().Msg("Context canceled, stopping profiling data capture...")
 		s.Stop()
 	}()
 

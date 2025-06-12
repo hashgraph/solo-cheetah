@@ -96,7 +96,7 @@ func Test_handler_Put_Missing_File(t *testing.T) {
 	for result := range stored {
 		require.Error(t, result.Error)
 		assert.Contains(t, result.Error.Error(), "candidate file is missing")
-		assert.Contains(t, result.Src, "file.mf")
+		assert.Contains(t, result.MarkerPath, "file.mf")
 	}
 }
 
@@ -144,6 +144,6 @@ func Test_handler_Put_Upload_Failed(t *testing.T) {
 	for result := range stored {
 		require.Error(t, result.Error)
 		assert.Contains(t, result.Error.Error(), "failed to upload file")
-		assert.Contains(t, result.Src, "file.mf")
+		assert.Contains(t, result.MarkerPath, "file.mf")
 	}
 }

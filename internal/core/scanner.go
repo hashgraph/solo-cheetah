@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"github.com/google/uuid"
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
@@ -48,12 +49,13 @@ func (s *scanner) Info() string {
 //   - The returned channel is closed after all matching files have been processed or if the context is canceled.
 //   - Errors encountered during the scan are sent to the error channel but do not stop the scanning process.
 func (s *scanner) Scan(ctx context.Context, ech chan<- error) <-chan ScannerResult {
+	counter := 0
 	items := make(chan ScannerResult)
 	go func() {
 		defer s.walker.End()
 		defer close(items)
 		err := s.walker.Start(s.directory, func(path string, info os.FileInfo, err error) error {
-			logx.As().Debug().Str("path", path).Msg("scanning path")
+			logx.As().Trace().Str("path", path).Msg("scanning path")
 
 			if err != nil {
 				if os.IsNotExist(err) {
@@ -74,7 +76,7 @@ func (s *scanner) Scan(ctx context.Context, ech chan<- error) <-chan ScannerResu
 
 			ext := filepath.Ext(path)
 			if !info.Mode().IsRegular() || ext != s.pattern {
-				logx.As().Debug().
+				logx.As().Trace().
 					Str("path", path).
 					Str("ext", ext).
 					Str("marker_pattern", s.pattern).
@@ -84,17 +86,21 @@ func (s *scanner) Scan(ctx context.Context, ech chan<- error) <-chan ScannerResu
 				return nil // ignore non-regular files and non-matching extensions
 			}
 
+			counter++
+			traceId := fmt.Sprintf("%v-%04d-%s", s.id, counter, uuid.New())
 			logx.As().Info().
 				Str("path", path).
 				Str("scanner", s.Info()).
+				Str("trace_id", traceId).
 				Str("ext", filepath.Ext(path)).
 				Str("pattern", s.pattern).
 				Msg("Scanner found marker file")
 
 			select {
-			case items <- ScannerResult{Path: path, Info: info}:
-				logx.As().Debug().
+			case items <- ScannerResult{Path: path, Info: info, TraceId: traceId}:
+				logx.As().Trace().
 					Str("marker", path).
+					Str("trace_id", traceId).
 					Str("scanner", s.Info()).
 					Msg("Scanner added marker file to the queue")
 			case <-ctx.Done():

@@ -56,14 +56,14 @@ func (m *minioClientWrapper) FPutObject(ctx context.Context, bucketName, objectN
 // ensureBucketExists checks if the bucket exists in S3. If it doesn't exist, it creates the bucket.
 func (s *s3Handler) ensureBucketExists(ctx context.Context) error {
 	if _, exists := s.bucketExists[s.bucketConfig.Bucket]; exists {
-		logx.As().Debug().
+		logx.As().Trace().
 			Str("storage_type", s.Type()).
 			Str("bucket", s.bucketConfig.Bucket).
 			Msg("Bucket existence confirmed from cache")
 		return nil
 	}
 
-	logx.As().Debug().
+	logx.As().Trace().
 		Str("storage_type", s.Type()).
 		Str("bucket", s.bucketConfig.Bucket).
 		Msg("Checking if bucket exists")
@@ -74,7 +74,7 @@ func (s *s3Handler) ensureBucketExists(ctx context.Context) error {
 	}
 
 	if !exists {
-		logx.As().Debug().
+		logx.As().Trace().
 			Str("storage_type", s.Type()).
 			Str("bucket", s.bucketConfig.Bucket).
 			Msg("Bucket does not exist, creating it")
@@ -86,7 +86,7 @@ func (s *s3Handler) ensureBucketExists(ctx context.Context) error {
 				Msg("Failed to create bucket")
 			return fmt.Errorf("failed to create bucket: %w", err)
 		}
-		logx.As().Debug().
+		logx.As().Trace().
 			Str("storage_type", s.Type()).
 			Str("bucket", s.bucketConfig.Bucket).
 			Msg("Bucket created successfully")
@@ -98,7 +98,7 @@ func (s *s3Handler) ensureBucketExists(ctx context.Context) error {
 
 // syncWithBucket uploads a file to the S3 bucket. It skips the upload if the file already exists with the same checksum.
 func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) (*core.UploadInfo, error) {
-	logx.As().Debug().
+	logx.As().Trace().
 		Str("src", src).
 		Str("object", objectName).
 		Str("bucket", s.bucketConfig.Bucket).
@@ -115,7 +115,7 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 
 	attr, err := s.client.StatObject(ctx, s.bucketConfig.Bucket, objectName, minio.StatObjectOptions{})
 	if err == nil && localChecksum == attr.ETag {
-		logx.As().Debug().
+		logx.As().Trace().
 			Str("src", src).
 			Str("object", objectName).
 			Str("md5", attr.ETag).
@@ -132,7 +132,7 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 		}, nil
 	}
 
-	logx.As().Debug().
+	logx.As().Trace().
 		Str("src", src).
 		Str("object", objectName).
 		Str("bucket", s.bucketConfig.Bucket).
@@ -191,6 +191,9 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 		Str("md5", info.ETag).
 		Str("bucket", s.bucketConfig.Bucket).
 		Time("last_modified", info.LastModified).
+		Str("size", fmt.Sprintf("%d bytes", info.Size)).
+		Str("storage_type", s.Type()).
+		Str("id", s.Info()).
 		Msg("File uploaded successfully to the bucket")
 
 	return &core.UploadInfo{
@@ -226,7 +229,7 @@ func newS3Handler(id string, storageType string, bucketConfig config.BucketConfi
 		return nil, fmt.Errorf("failed to create minio client: %w", err)
 	}
 
-	logx.As().Debug().
+	logx.As().Trace().
 		Str("storage_type", storageType).
 		Str("endpoint", bucketConfig.Endpoint).
 		Msg("MinIO client created successfully")
@@ -251,7 +254,7 @@ func newS3Handler(id string, storageType string, bucketConfig config.BucketConfi
 		return nil, err
 	}
 
-	logx.As().Debug().
+	logx.As().Trace().
 		Str("id", s3.Info()).
 		Str("storage_type", TypeLocalDir).
 		Msg("S3 storage handler created successfully")

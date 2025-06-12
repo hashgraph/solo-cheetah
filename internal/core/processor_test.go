@@ -34,11 +34,10 @@ func (m *mockStorage) Put(ctx context.Context, item ScannerResult, candidates []
 	} else {
 		// Default behavior for testing
 		stored <- StorageResult{
-			Error:   nil,
-			Src:     item.Path,
-			Dest:    []string{"mock/destination"},
-			Type:    m.storageType,
-			Handler: m.id,
+			Error:      nil,
+			MarkerPath: item.Path,
+			Type:       m.storageType,
+			Handler:    m.id,
 		}
 
 		logx.As().Info().Msg(fmt.Sprintf("Mock storage %s processed file %s", m.id, item.Path))
@@ -127,11 +126,10 @@ func TestProcess_Upload_Failure(t *testing.T) {
 		&mockStorage{id: "mock-storage-1", storageType: "S3", putFunc: func(ctx context.Context, item ScannerResult, stored chan<- StorageResult) {
 			// Default behavior for testing
 			stored <- StorageResult{
-				Error:   fmt.Errorf("failed to upload"),
-				Src:     item.Path,
-				Dest:    []string{},
-				Type:    "S3",
-				Handler: "mock-storage-1",
+				Error:      fmt.Errorf("failed to upload"),
+				MarkerPath: item.Path,
+				Type:       "S3",
+				Handler:    "mock-storage-1",
 			}
 		}},
 	}
@@ -362,12 +360,18 @@ func TestProcessor_PrepareRemovalCandidates_DeduplicationAndOrder(t *testing.T) 
 		Path: "/tmp/file1.txt",
 		Result: map[string]*StorageResult{
 			"s3": {
-				Dest:  []string{"/tmp/file1.txt", "/tmp/file2.txt"},
 				Error: nil,
+				UploadResults: []*UploadInfo{
+					{Src: "/tmp/file1.txt"},
+					{Src: "/tmp/file2.txt"},
+				},
 			},
 			"gcs": {
-				Dest:  []string{"/tmp/file2.txt", "/tmp/file3.txt"},
 				Error: nil,
+				UploadResults: []*UploadInfo{
+					{Src: "/tmp/file2.txt"},
+					{Src: "/tmp/file3.txt"},
+				},
 			},
 		},
 	}
@@ -384,12 +388,16 @@ func TestProcessor_PrepareRemovalCandidates_SkipErroredStorage(t *testing.T) {
 		Path: "/tmp/file1.txt",
 		Result: map[string]*StorageResult{
 			"s3": {
-				Dest:  []string{"/tmp/file2.txt"},
 				Error: fmt.Errorf("upload failed"),
+				UploadResults: []*UploadInfo{
+					{Src: "/tmp/file2.txt"},
+				},
 			},
 			"gcs": {
-				Dest:  []string{"/tmp/file3.txt"},
 				Error: nil,
+				UploadResults: []*UploadInfo{
+					{Src: "/tmp/file3.txt"},
+				},
 			},
 		},
 	}

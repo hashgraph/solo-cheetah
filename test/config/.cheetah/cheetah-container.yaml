@@ -7,7 +7,7 @@ log:
   maxBackups: 10
   maxAge: 30
 profiling:
-  enabled: true
+  enabled: false
   interval: 5s
   directory: /app/stats
   enableServer: true
@@ -25,7 +25,7 @@ pipelines:
       batchSize: 1000
     processor: # each processor can upload to multiple storages concurrently or sequentially
       maxProcessors: 10
-      fileExtensions: [ ".rcd", ".rcd_sig" ]
+      fileExtensions: [ "{{.filePrefix}}.rcd.gz", "sidecar/{{.filePrefix}}_*.gz", "{{.filePrefix}}.rcd_sig" ]
       retry:
         limit: 5
       storage:

@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"fmt"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
+	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"path/filepath"
-	"strings"
 	"text/template"
 )
 
@@ -34,11 +34,16 @@ func FindCandidateFiles(marker string, fileExtensions []string) ([]string, error
 			return nil, fmt.Errorf("failed to execute template for file extension '%s': %w", tmplStr, err)
 		}
 
-		candidatePattern := strings.TrimSpace(buf.String())
-		matches, err := filepath.Glob(filepath.Join(markerDir, candidatePattern))
+		candidatePattern := filepath.Join(markerDir, buf.String())
+		matches, err := filepath.Glob(candidatePattern)
 		if err != nil {
 			return nil, fmt.Errorf("failed to glob pattern '%s': %w", candidatePattern, err)
 		}
+
+		logx.As().Debug().
+			Str("pattern", candidatePattern).
+			Str("matches", fmt.Sprintf("%+v", matches)).
+			Msg("Checked candidate file pattern")
 
 		for _, match := range matches {
 			candidates = append(candidates, match)

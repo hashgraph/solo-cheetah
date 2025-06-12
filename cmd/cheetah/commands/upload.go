@@ -51,6 +51,7 @@ func runUpload(ctx context.Context) {
 	var wg sync.WaitGroup
 	for _, pipeline := range config.Get().Pipelines {
 		if !pipeline.Enabled {
+			logx.As().Warn().Str("pipeline", pipeline.Name).Msg("Pipeline disabled")
 			continue
 		}
 
@@ -96,7 +97,7 @@ func runUpload(ctx context.Context) {
 
 	select {
 	case <-sigCh:
-		logx.As().Debug().Msg("Received exit signal, stopping pipelines...")
+		logx.As().Trace().Msg("Received exit signal, stopping pipelines...")
 		cancelFunc()
 	case <-ctx.Done():
 	}
@@ -182,7 +183,7 @@ func startPipeline(ctx context.Context, c *config.PipelineConfig,
 				go func(p core.Processor) {
 					defer pwg.Done() // Ensure the wait group is done when the processor finishes
 					p.Process(ctx, items, ech)
-					logx.As().Debug().
+					logx.As().Trace().
 						Str("pipeline", c.Name).
 						Str("processor", processor.Info()).
 						Msg("Processor completed")
@@ -191,13 +192,13 @@ func startPipeline(ctx context.Context, c *config.PipelineConfig,
 
 			// Wait for all processors to finish
 			go func() {
-				logx.As().Debug().
+				logx.As().Trace().
 					Str("pipeline", c.Name).
 					Msg("Waiting for processors to finish...")
 
 				pwg.Wait() // Wait for all processors to complete
 
-				logx.As().Debug().
+				logx.As().Trace().
 					Str("pipeline", c.Name).
 					Msg("All processors finished")
 
@@ -219,12 +220,12 @@ func startPipeline(ctx context.Context, c *config.PipelineConfig,
 			}
 
 			if flagPoll == false {
-				logx.As().Debug().Str("pipeline", c.Name).Msg("Polling is disabled, exiting pipeline...")
+				logx.As().Trace().Str("pipeline", c.Name).Msg("Polling is disabled, exiting pipeline...")
 				return nil
 			}
 
 			// delay
-			logx.As().Debug().
+			logx.As().Trace().
 				Str("pipeline", c.Name).
 				Dur("interval", delay).Msg("Sleeping before next scan...")
 			time.Sleep(delay)

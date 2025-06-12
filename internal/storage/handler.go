@@ -46,32 +46,28 @@ func (h *handler) Type() string {
 func (h *handler) Put(ctx context.Context, marker core.ScannerResult, candidates []string, stored chan<- core.StorageResult) {
 	log := logx.As().With().
 		Str("marker", marker.Path).
+		Str("trace_id", marker.TraceId).
 		Str("storage_type", h.Type()).
-		Str("handler", h.Info()).
+		Str("storage", h.Info()).
 		Logger()
 
-	log.Debug().Msg("Uploading candidate file")
+	log.Trace().
+		Str("candidates", fmt.Sprintf("%v", candidates)).
+		Msg("Uploading candidate files")
 
-	var dest []string
-	uploadResults, err := h.runParallel(ctx, marker.Path, candidates)
-	if err == nil {
-		for _, r := range uploadResults {
-			dest = append(dest, r.Dest)
-		}
-	}
-
+	uploadResults, err := h.runParallel(ctx, candidates)
 	result := core.StorageResult{
-		Error:   err,
-		Src:     marker.Path,
-		Dest:    dest,
-		Handler: h.Info(),
-		Type:    h.Type(),
+		Error:         err,
+		MarkerPath:    marker.Path,
+		UploadResults: uploadResults,
+		Handler:       h.Info(),
+		Type:          h.Type(),
 	}
 
 	if err == nil {
-		log.Debug().Str("marker", marker.Path).Msg(fmt.Sprintf("%s successfully handled the marker file", h.Type()))
+		log.Trace().Msg(fmt.Sprintf("%s successfully handled the marker file", h.Type()))
 	} else {
-		log.Error().Str("marker", marker.Path).Stack().Err(err).Msg(fmt.Sprintf("%s failed to handle file", h.Type()))
+		log.Error().Stack().Err(err).Msg(fmt.Sprintf("%s failed to handle file", h.Type()))
 	}
 
 	select {
@@ -91,12 +87,11 @@ func (h *handler) Put(ctx context.Context, marker core.ScannerResult, candidates
 //
 // Parameters:
 //   - ctx: The context for managing request deadlines and cancellations.
-//   - markerFile: The base file to be synchronized.
 //
 // Returns:
 //   - A slice of UploadInfo containing details of the uploaded files.
 //   - An error if any file fails to upload.
-func (h *handler) runParallel(ctx context.Context, markerFile string, candidates []string) ([]*core.UploadInfo, error) {
+func (h *handler) runParallel(ctx context.Context, candidates []string) ([]*core.UploadInfo, error) {
 	if h.preSync != nil {
 		if err := h.preSync(ctx); err != nil {
 			return nil, fmt.Errorf("pre-sync validation failed: %w", err)
