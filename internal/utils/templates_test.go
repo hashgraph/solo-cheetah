@@ -84,7 +84,7 @@ func TestFindCandidateFiles_InvalidGlobPattern(t *testing.T) {
 
 	_, err := FindCandidateFiles(marker, patterns)
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "failed to glob pattern")
+	require.Contains(t, err.Error(), "failed to compile glob pattern")
 }
 
 func TestFindCandidateFiles_EmptyPatterns(t *testing.T) {

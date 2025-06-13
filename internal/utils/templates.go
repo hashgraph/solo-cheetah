@@ -19,7 +19,9 @@ func FindCandidateFiles(marker string, filePatterns []string) ([]string, error) 
 	}
 
 	markerDir, markerName, _ := fsx.SplitFilePath(marker)
-	var candidates []string
+
+	// determine the matchers
+	var candidatePatterns []string
 	for _, tmplStr := range filePatterns {
 		var candidatePattern string
 		if IsFileExtension(tmplStr) { // it is a file extension like .rcd.gz or .log
@@ -41,22 +43,22 @@ func FindCandidateFiles(marker string, filePatterns []string) ([]string, error) 
 			candidatePattern = filepath.Join(markerDir, buf.String())
 		}
 
-		matches, err := filepath.Glob(candidatePattern)
-		if err != nil {
-			return nil, fmt.Errorf("failed to glob pattern '%s': %w", candidatePattern, err)
-		}
+		candidatePatterns = append(candidatePatterns, candidatePattern)
 
-		logx.As().Trace().
-			Str("pattern", candidatePattern).
-			Str("matches", fmt.Sprintf("%+v", matches)).
-			Msg("Checked candidate file pattern")
-
-		for _, match := range matches {
-			candidates = append(candidates, match)
-		}
 	}
 
-	return candidates, nil
+	// find candidate files for the given pattern matchers
+	matches, err := fsx.MatchFilePatterns(markerDir, candidatePatterns, 1024)
+	if err != nil {
+		return nil, fmt.Errorf("failed to match files with patterns '%v': %w", candidatePatterns, err)
+	}
+
+	logx.As().Trace().
+		Str("patterns", fmt.Sprintf("%v", candidatePatterns)).
+		Str("matches", fmt.Sprintf("%+v", matches)).
+		Msg("Checked candidate file patterns")
+
+	return matches, nil
 }
 
 func ComputeDestinationBucketPath(rootDir string, srcFile string, bucketPathPrefix string) string {
