@@ -1,4 +1,4 @@
-package matcherx
+package matcher
 
 import (
 	"fmt"
@@ -10,7 +10,7 @@ import (
 	"golang.hedera.com/solo-cheetah/internal/config"
 )
 
-func TestBasicFileMatcher_MatchFiles(t *testing.T) {
+func TestGlobFileMatcher_MatchFiles(t *testing.T) {
 	tempDir := t.TempDir()
 	defer func() {
 		_ = os.RemoveAll(tempDir)
@@ -41,10 +41,39 @@ func TestBasicFileMatcher_MatchFiles(t *testing.T) {
 	}{
 		{
 			name:     "only data file and marker file",
-			patterns: []string{".rcd.gz", ".rcd_sig"},
+			patterns: []string{"{{.markerName}}.rcd.gz", "{{.markerName}}.rcd_sig"},
 			want: []string{
 				fmt.Sprintf("%s/test_marker.rcd.gz", tempDir),
 				fmt.Sprintf("%s/test_marker.rcd_sig", tempDir),
+			},
+		},
+		{
+			name:     "valid sidecar files with two digits",
+			patterns: []string{"sidecar/{{.markerName}}_0*.gz"},
+			want: []string{
+				fmt.Sprintf("%s/sidecar/test_marker_01.gz", tempDir),
+				fmt.Sprintf("%s/sidecar/test_marker_02.gz", tempDir),
+				fmt.Sprintf("%s/sidecar/test_marker_099.gz", tempDir),
+			},
+		},
+		{
+			name:     "valid sidecar files with any number of digits",
+			patterns: []string{"sidecar/{{.markerName}}_[0-9]*.gz"},
+			want: []string{
+				fmt.Sprintf("%s/sidecar/test_marker_1.gz", tempDir),
+				fmt.Sprintf("%s/sidecar/test_marker_2.gz", tempDir),
+				fmt.Sprintf("%s/sidecar/test_marker_99.gz", tempDir),
+				fmt.Sprintf("%s/sidecar/test_marker_01.gz", tempDir),
+				fmt.Sprintf("%s/sidecar/test_marker_02.gz", tempDir),
+				fmt.Sprintf("%s/sidecar/test_marker_099.gz", tempDir),
+			},
+		},
+		{
+			name:     "valid sidecar files with one digit",
+			patterns: []string{"sidecar/{{.markerName}}_[0-9].gz"},
+			want: []string{
+				fmt.Sprintf("%s/sidecar/test_marker_1.gz", tempDir),
+				fmt.Sprintf("%s/sidecar/test_marker_2.gz", tempDir),
 			},
 		},
 		{

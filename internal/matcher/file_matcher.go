@@ -1,4 +1,4 @@
-package matcherx
+package matcher
 
 import (
 	"fmt"

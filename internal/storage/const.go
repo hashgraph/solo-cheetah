@@ -1,4 +1,4 @@
-package storagex
+package storage
 
 const TypeS3 = "S3"
 const TypeGCS = "GCS"

@@ -1,4 +1,4 @@
-package storagex
+package storage
 
 import (
 	"context"

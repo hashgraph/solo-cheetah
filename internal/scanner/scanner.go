@@ -1,4 +1,4 @@
-package scannerx
+package scanner
 
 import (
 	"context"

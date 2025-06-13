@@ -1,4 +1,4 @@
-package processorx
+package processor
 
 import (
 	"context"
@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/internal/core"
-	"golang.hedera.com/solo-cheetah/internal/matcherx"
+	"golang.hedera.com/solo-cheetah/internal/matcher"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"os"
@@ -81,7 +81,7 @@ func TestProcess_Upload_Success(t *testing.T) {
 
 	fileMatcherConfigs := []config.FileMatcherConfig{
 		{
-			MatcherType: matcherx.FileMatcherBasic,
+			MatcherType: matcher.FileMatcherBasic,
 			Patterns:    []string{".txt"},
 		},
 	}
@@ -148,7 +148,7 @@ func TestProcess_Upload_Failure(t *testing.T) {
 	mc := markerCheckConfig{}
 	fileMatcherConfigs := []config.FileMatcherConfig{
 		{
-			MatcherType: matcherx.FileMatcherBasic,
+			MatcherType: matcher.FileMatcherBasic,
 			Patterns:    []string{".txt"},
 		},
 	}
@@ -194,7 +194,7 @@ func TestProcess_Remove_Success(t *testing.T) {
 	mc := markerCheckConfig{}
 	fileMatcherConfigs := []config.FileMatcherConfig{
 		{
-			MatcherType: matcherx.FileMatcherBasic,
+			MatcherType: matcher.FileMatcherBasic,
 			Patterns:    []string{".txt"},
 		},
 	}
@@ -244,7 +244,7 @@ func TestProcess_Remove_Failure(t *testing.T) {
 	mc := markerCheckConfig{}
 	fileMatcherConfigs := []config.FileMatcherConfig{
 		{
-			MatcherType: matcherx.FileMatcherBasic,
+			MatcherType: matcher.FileMatcherBasic,
 			Patterns:    []string{".txt"},
 		},
 	}
@@ -273,7 +273,7 @@ func TestNewProcessor_DelayParsing(t *testing.T) {
 	var storages []core.Storage
 	fileMatcherConfigs := []config.FileMatcherConfig{
 		{
-			MatcherType: matcherx.FileMatcherBasic,
+			MatcherType: matcher.FileMatcherBasic,
 			Patterns:    []string{".txt"},
 		},
 	}

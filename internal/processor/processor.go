@@ -1,11 +1,11 @@
-package processorx
+package processor
 
 import (
 	"context"
 	"fmt"
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/internal/core"
-	"golang.hedera.com/solo-cheetah/internal/matcherx"
+	"golang.hedera.com/solo-cheetah/internal/matcher"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"os"
@@ -372,7 +372,7 @@ func (p *processor) remove(ctx context.Context, stored <-chan core.ProcessorResu
 func (p *processor) prepareUploadCandidates(marker string) ([]string, error) {
 	var candidates []string
 	for _, mc := range p.fileMatcherConfigs {
-		m, err := matcherx.GetFileMatcher(mc.MatcherType)
+		m, err := matcher.GetFileMatcher(mc.MatcherType)
 		if err != nil {
 			return nil, fmt.Errorf("unknown file matcher type: %s", mc.MatcherType)
 		}

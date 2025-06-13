@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/internal/core"
-	"golang.hedera.com/solo-cheetah/internal/storagex"
+	"golang.hedera.com/solo-cheetah/internal/storage"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"os"
 	"path"
@@ -104,7 +104,7 @@ func TestS3_Put_Missing_File_Error(t *testing.T) {
 	err = h.initClient(t, pipeline.Processor.Storage.S3, pipeline.Processor.Retry)
 	require.NoError(t, err)
 
-	handler, err := storagex.NewS3("s3-1", *h.bucketConfig, *h.retryConfig, filesDir)
+	handler, err := storage.NewS3("s3-1", *h.bucketConfig, *h.retryConfig, filesDir)
 	require.NoError(t, err)
 
 	file1 := h.createMockFile(t, path.Join(h.filesDir, "marker.mf"))
@@ -146,7 +146,7 @@ func TestS3_Put(t *testing.T) {
 	err = h.initClient(t, pipeline.Processor.Storage.S3, pipeline.Processor.Retry)
 	require.NoError(t, err)
 
-	handler, err := storagex.NewS3("s3-1", *h.bucketConfig, *h.retryConfig, filesDir)
+	handler, err := storage.NewS3("s3-1", *h.bucketConfig, *h.retryConfig, filesDir)
 	require.NoError(t, err)
 
 	file1 := h.createMockFile(t, path.Join(h.filesDir, "marker.mf"))
@@ -181,7 +181,7 @@ func TestGCS_Put(t *testing.T) {
 	err = h.initClient(t, pipeline.Processor.Storage.GCS, pipeline.Processor.Retry)
 	require.NoError(t, err)
 
-	handler, err := storagex.NewGCSWithS3("gcs-1", *h.bucketConfig, *h.retryConfig, filesDir)
+	handler, err := storage.NewGCSWithS3("gcs-1", *h.bucketConfig, *h.retryConfig, filesDir)
 	require.NoError(t, err)
 
 	file1 := h.createMockFile(t, path.Join(h.filesDir, "marker.mf"))

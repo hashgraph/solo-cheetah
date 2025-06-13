@@ -6,9 +6,9 @@ import (
 	"github.com/spf13/cobra"
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/internal/core"
-	"golang.hedera.com/solo-cheetah/internal/processorx"
-	"golang.hedera.com/solo-cheetah/internal/scannerx"
-	"golang.hedera.com/solo-cheetah/internal/storagex"
+	"golang.hedera.com/solo-cheetah/internal/processor"
+	"golang.hedera.com/solo-cheetah/internal/scanner"
+	"golang.hedera.com/solo-cheetah/internal/storage"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"os"
 	"os/signal"
@@ -70,7 +70,7 @@ func runUpload(ctx context.Context) {
 			Msg("Starting pipeline")
 
 		// Create scanner
-		scanner, err := scannerx.NewScanner(fmt.Sprintf("scanner-%s", pipeline.Name),
+		sc, err := scanner.NewScanner(fmt.Sprintf("scanner-%s", pipeline.Name),
 			pipeline.Scanner.Directory, pipeline.Scanner.Pattern, pipeline.Scanner.BatchSize)
 		if err != nil {
 			logx.As().Error().Err(err).Msg("Failed to create scanner")
@@ -78,7 +78,7 @@ func runUpload(ctx context.Context) {
 		}
 
 		// Prepare processors
-		processors, err := prepareProcessors(pipeline)
+		pc, err := prepareProcessors(pipeline)
 		if err != nil {
 			logx.As().Error().Err(err).Str("pipeline", pipeline.Name).Msg("Failed to prepare processor dependencies")
 			return
@@ -94,7 +94,7 @@ func runUpload(ctx context.Context) {
 				logx.As().Error().Stack().Err(err).Msg("Stopping all pipelines because of error ")
 				cancelFunc() // cancel all pipelines if one fails
 			}
-		}(pipeline, scanner, processors)
+		}(pipeline, sc, pc)
 	}
 
 	// wait for all pipelines to finish
@@ -126,7 +126,7 @@ func prepareProcessors(pc *config.PipelineConfig) ([]core.Processor, error) {
 		var storages []core.Storage
 
 		if pc.Processor.Storage.LocalDir.Enabled {
-			localDir, err := storagex.NewLocalDir(fmt.Sprintf("dir-%d-%s", i, pc.Name),
+			localDir, err := storage.NewLocalDir(fmt.Sprintf("dir-%d-%s", i, pc.Name),
 				*pc.Processor.Storage.LocalDir, *pc.Processor.Retry, pc.Scanner.Directory)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create LocalDir storage: %w", err)
@@ -136,7 +136,7 @@ func prepareProcessors(pc *config.PipelineConfig) ([]core.Processor, error) {
 		}
 
 		if pc.Processor.Storage.S3.Enabled {
-			s3, err := storagex.NewS3(fmt.Sprintf("s3-%d-%s", i, pc.Name),
+			s3, err := storage.NewS3(fmt.Sprintf("s3-%d-%s", i, pc.Name),
 				*pc.Processor.Storage.S3, *pc.Processor.Retry, pc.Scanner.Directory)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create S3 storage: %w", err)
@@ -146,7 +146,7 @@ func prepareProcessors(pc *config.PipelineConfig) ([]core.Processor, error) {
 		}
 
 		if pc.Processor.Storage.GCS.Enabled {
-			gcs, err := storagex.NewGCSWithS3(fmt.Sprintf("gcs-%d-%s", i, pc.Name),
+			gcs, err := storage.NewGCSWithS3(fmt.Sprintf("gcs-%d-%s", i, pc.Name),
 				*pc.Processor.Storage.GCS, *pc.Processor.Retry, pc.Scanner.Directory)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create GCS storage: %w", err)
@@ -155,7 +155,7 @@ func prepareProcessors(pc *config.PipelineConfig) ([]core.Processor, error) {
 			storages = append(storages, gcs)
 		}
 
-		p, err := processorx.NewProcessor(fmt.Sprintf("processor-%d-%s", i, pc.Name), storages, pc.Processor)
+		p, err := processor.NewProcessor(fmt.Sprintf("processor-%d-%s", i, pc.Name), storages, pc.Processor)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create processor: %w", err)
 		}
@@ -192,16 +192,16 @@ func startPipeline(ctx context.Context, c *config.PipelineConfig,
 			items := scanner.Scan(ctx, ech)
 
 			// Process files
-			for _, processor := range processors {
+			for _, pc := range processors {
 				pwg.Add(1) // Add a wait group for each processor
 				go func(p core.Processor) {
 					defer pwg.Done() // Ensure the wait group is done when the processor finishes
 					p.Process(ctx, items, ech)
 					logx.As().Trace().
 						Str("pipeline", c.Name).
-						Str("processor", processor.Info()).
+						Str("processor", p.Info()).
 						Msg("Processor completed")
-				}(processor)
+				}(pc)
 			}
 
 			// Wait for all processors to finish
