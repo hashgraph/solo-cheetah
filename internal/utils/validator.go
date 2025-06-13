@@ -1,7 +1,8 @@
-package config
+package utils
 
 import (
 	"github.com/pkg/errors"
+	"golang.hedera.com/solo-cheetah/internal/config"
 )
 
 // ValidateBucketConfig validates the S3 bucket configuration.
@@ -11,7 +12,7 @@ import (
 //
 // Returns:
 //   - An error if any required field is missing, otherwise nil.
-func ValidateBucketConfig(bucketConfig BucketConfig) error {
+func ValidateBucketConfig(bucketConfig config.BucketConfig) error {
 	if bucketConfig.AccessKey == "" {
 		return errors.New("missing AccessKey in configuration")
 	}
@@ -30,9 +31,9 @@ func ValidateBucketConfig(bucketConfig BucketConfig) error {
 	return nil
 }
 
-// IsValidExtension ValidateLocalDirConfig validates the local directory configuration.
+// IsFileExtension checks if the provided string is a valid file extension.
 // for now, we only support extension begin with dot. We may support glob pattern or regex later
-func IsValidExtension(ext string) bool {
+func IsFileExtension(ext string) bool {
 	if len(ext) > 0 && ext[0] != '.' {
 		return false
 	}

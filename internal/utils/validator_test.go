@@ -1,6 +1,7 @@
-package config
+package utils
 
 import (
+	config2 "golang.hedera.com/solo-cheetah/internal/config"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -9,12 +10,12 @@ import (
 func TestValidateBucketConfig(t *testing.T) {
 	tests := []struct {
 		name        string
-		config      BucketConfig
+		config      config2.BucketConfig
 		expectedErr string
 	}{
 		{
 			name: "Valid configuration",
-			config: BucketConfig{
+			config: config2.BucketConfig{
 				AccessKey: "test-access-key",
 				SecretKey: "test-secret-key",
 				Bucket:    "test-bucket",
@@ -25,7 +26,7 @@ func TestValidateBucketConfig(t *testing.T) {
 		},
 		{
 			name: "Missing AccessKey",
-			config: BucketConfig{
+			config: config2.BucketConfig{
 				SecretKey: "test-secret-key",
 				Bucket:    "test-bucket",
 				Region:    "test-region",
@@ -35,7 +36,7 @@ func TestValidateBucketConfig(t *testing.T) {
 		},
 		{
 			name: "Missing SecretKey",
-			config: BucketConfig{
+			config: config2.BucketConfig{
 				AccessKey: "test-access-key",
 				Bucket:    "test-bucket",
 				Region:    "test-region",
@@ -45,7 +46,7 @@ func TestValidateBucketConfig(t *testing.T) {
 		},
 		{
 			name: "Missing Bucket",
-			config: BucketConfig{
+			config: config2.BucketConfig{
 				AccessKey: "test-access-key",
 				SecretKey: "test-secret-key",
 				Region:    "test-region",
@@ -55,7 +56,7 @@ func TestValidateBucketConfig(t *testing.T) {
 		},
 		{
 			name: "Missing Region",
-			config: BucketConfig{
+			config: config2.BucketConfig{
 				AccessKey: "test-access-key",
 				SecretKey: "test-secret-key",
 				Bucket:    "test-bucket",
@@ -65,7 +66,7 @@ func TestValidateBucketConfig(t *testing.T) {
 		},
 		{
 			name: "Missing Endpoint",
-			config: BucketConfig{
+			config: config2.BucketConfig{
 				AccessKey: "test-access-key",
 				SecretKey: "test-secret-key",
 				Bucket:    "test-bucket",
@@ -117,7 +118,7 @@ func TestIsValidExtension(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := IsValidExtension(tt.ext)
+			result := IsFileExtension(tt.ext)
 			assert.Equal(t, tt.expected, result)
 		})
 	}

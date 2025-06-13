@@ -19,6 +19,7 @@ func TestFindCandidateFiles(t *testing.T) {
 		"2025-06-11T10_37_31.362477218Z.rcd.gz",
 		"sidecar/2025-06-11T10_37_31.362477218Z_01.gz",
 		"sidecar/2025-06-11T10_37_31.362477218Z_02.gz",
+		"2025-06-11T10_37_31.362477218Z.log",
 	}
 	for _, f := range files {
 		fullPath := filepath.Join(tmpDir, f)
@@ -33,6 +34,8 @@ func TestFindCandidateFiles(t *testing.T) {
 	patterns := []string{
 		"sidecar/{{.markerName}}_*.gz",
 		"{{.markerName}}.rcd.gz",
+		".log",  // just an extension
+		"*.log", // glob pattern
 	}
 
 	got, err := FindCandidateFiles(marker, patterns)
@@ -44,6 +47,7 @@ func TestFindCandidateFiles(t *testing.T) {
 		filepath.Join(tmpDir, "sidecar/2025-06-11T10_37_31.362477218Z_01.gz"),
 		filepath.Join(tmpDir, "sidecar/2025-06-11T10_37_31.362477218Z_02.gz"),
 		filepath.Join(tmpDir, "2025-06-11T10_37_31.362477218Z.rcd.gz"),
+		filepath.Join(tmpDir, "2025-06-11T10_37_31.362477218Z.log"),
 	}
 
 	// Check that all expected files are found

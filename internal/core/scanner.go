@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/google/uuid"
-	"golang.hedera.com/solo-cheetah/internal/config"
+	"golang.hedera.com/solo-cheetah/internal/utils"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"os"
@@ -146,7 +146,7 @@ func NewScanner(id string, rootDir string, pattern string, batchSize int) (Scann
 
 func newScanner(id string, rootDir string, pattern string, batchSize int) (*scanner, error) {
 	// if pattern contains '*' or '?', it is not a supported pattern. We only allow extension like .rcd_sig
-	if !config.IsValidExtension(pattern) {
+	if !utils.IsFileExtension(pattern) {
 		return nil, fmt.Errorf("invalid file extension '%s'. use file extension without * or regex characters; i.e. '.rcd.gz'", pattern)
 	}
 

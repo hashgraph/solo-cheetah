@@ -7,6 +7,7 @@ import (
 	"github.com/minio/minio-go/v7/pkg/credentials"
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/internal/core"
+	"golang.hedera.com/solo-cheetah/internal/utils"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"os"
@@ -208,7 +209,7 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 
 // newS3Handler initializes a new S3 handler with the provided configuration and retry settings.
 func newS3Handler(id string, storageType string, bucketConfig config.BucketConfig, retryConfig config.RetryConfig, rootDir string) (*s3Handler, error) {
-	if err := config.ValidateBucketConfig(bucketConfig); err != nil {
+	if err := utils.ValidateBucketConfig(bucketConfig); err != nil {
 		logx.As().Error().
 			Str("storage_type", storageType).
 			Err(err).

@@ -21,20 +21,26 @@ func FindCandidateFiles(marker string, filePatterns []string) ([]string, error) 
 	markerDir, markerName, _ := fsx.SplitFilePath(marker)
 	var candidates []string
 	for _, tmplStr := range filePatterns {
-		tmpl, err := template.New("pattern").Parse(tmplStr)
-		if err != nil {
-			return nil, fmt.Errorf("failed to parse template for file extension '%s': %w", tmplStr, err)
+		var candidatePattern string
+		if IsFileExtension(tmplStr) { // it is a file extension like .rcd.gz or .log
+			candidatePattern = fsx.CombineFilePath(markerDir, markerName, tmplStr)
+		} else { // try it is as a template
+			tmpl, err := template.New("pattern").Parse(tmplStr)
+			if err != nil {
+				return nil, fmt.Errorf("failed to parse template for file extension '%s': %w", tmplStr, err)
+			}
+
+			var buf bytes.Buffer
+			err = tmpl.Execute(&buf, map[string]string{
+				TplVarMarkerName: markerName,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("failed to execute template for file extension '%s': %w", tmplStr, err)
+			}
+
+			candidatePattern = filepath.Join(markerDir, buf.String())
 		}
 
-		var buf bytes.Buffer
-		err = tmpl.Execute(&buf, map[string]string{
-			TplVarMarkerName: markerName,
-		})
-		if err != nil {
-			return nil, fmt.Errorf("failed to execute template for file extension '%s': %w", tmplStr, err)
-		}
-
-		candidatePattern := filepath.Join(markerDir, buf.String())
 		matches, err := filepath.Glob(candidatePattern)
 		if err != nil {
 			return nil, fmt.Errorf("failed to glob pattern '%s': %w", candidatePattern, err)
