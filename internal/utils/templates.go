@@ -9,8 +9,8 @@ import (
 	"text/template"
 )
 
-// TplVarFilePrefix is the template variable used to represent the file prefix in file extension patterns.
-const TplVarFilePrefix = "filePrefix"
+// TplVarMarkerName is the template variable used to represent the marker file name in file extension patterns.
+const TplVarMarkerName = "markerName"
 
 // FindCandidateFiles searches for files matching the specified patterns based on the provided marker.
 func FindCandidateFiles(marker string, fileExtensions []string) ([]string, error) {
@@ -18,7 +18,7 @@ func FindCandidateFiles(marker string, fileExtensions []string) ([]string, error
 		return []string{}, nil
 	}
 
-	markerDir, filePrefix, _ := fsx.SplitFilePath(marker)
+	markerDir, markerName, _ := fsx.SplitFilePath(marker)
 	var candidates []string
 	for _, tmplStr := range fileExtensions {
 		tmpl, err := template.New("pattern").Parse(tmplStr)
@@ -28,7 +28,7 @@ func FindCandidateFiles(marker string, fileExtensions []string) ([]string, error
 
 		var buf bytes.Buffer
 		err = tmpl.Execute(&buf, map[string]string{
-			TplVarFilePrefix: filePrefix,
+			TplVarMarkerName: markerName,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("failed to execute template for file extension '%s': %w", tmplStr, err)

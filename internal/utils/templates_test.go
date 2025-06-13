@@ -31,8 +31,8 @@ func TestFindCandidateFiles(t *testing.T) {
 
 	marker := filepath.Join(tmpDir, "2025-06-11T10_37_31.362477218Z.rcd_sig")
 	patterns := []string{
-		"sidecar/{{.filePrefix}}_*.gz",
-		"{{.filePrefix}}.rcd.gz",
+		"sidecar/{{.markerName}}_*.gz",
+		"{{.markerName}}.rcd.gz",
 	}
 
 	got, err := FindCandidateFiles(marker, patterns)
@@ -65,7 +65,7 @@ func TestFindCandidateFiles_InvalidTemplate(t *testing.T) {
 	tmpDir := t.TempDir()
 	marker := filepath.Join(tmpDir, "dummy.rcd_sig")
 	// Invalid template syntax
-	patterns := []string{"sidecar/{{.filePrefix}_*.gz"}
+	patterns := []string{"sidecar/{{.markerName}_*.gz"}
 
 	_, err := FindCandidateFiles(marker, patterns)
 	require.Error(t, err)
@@ -76,7 +76,7 @@ func TestFindCandidateFiles_InvalidGlobPattern(t *testing.T) {
 	tmpDir := t.TempDir()
 	marker := filepath.Join(tmpDir, "dummy.rcd_sig")
 	// Valid template, but invalid glob pattern (contains invalid character for glob)
-	patterns := []string{"sidecar/{{.filePrefix}}_[*.gz"}
+	patterns := []string{"sidecar/{{.markerName}}_[*.gz"}
 
 	_, err := FindCandidateFiles(marker, patterns)
 	require.Error(t, err)

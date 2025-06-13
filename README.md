@@ -142,7 +142,7 @@ pipelines:
       batchSize: 1000
     processor:
       maxProcessors: 10
-      fileExtensions: [ "{{.filePrefix}}.rcd.gz", "sidecar/{{.filePrefix}}_*.gz", "{{.filePrefix}}.rcd_sig" ]
+      fileExtensions: [ "{{.markerName}}.rcd.gz", "sidecar/{{.markerName}}_*.gz", "{{.markerName}}.rcd_sig" ]
       retry:
         limit: 5
       storage:
