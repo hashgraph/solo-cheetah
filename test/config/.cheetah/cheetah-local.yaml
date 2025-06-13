@@ -1,6 +1,6 @@
 log:
   fileLogging: true
-  level: debug
+  level: info
   directory: test/logs
   fileName: cheetah.log
   maxSize: 100 # in MB
@@ -30,10 +30,10 @@ pipelines:
       maxProcessors: 30
       flushDelay: 100ms
       fileMatcherConfigs:
+        - matcherType: basic
+          patterns: [".rcd.gz", ".rcd_sig"]
         - matcherType: sequential
           patterns: ["sidecar/{{.markerName}}_##.gz"]
-#        - matcherType: basic
-#          patterns: [".rcd.gz", ".rcd_sig"]
       retry:
         limit: 5
       storage:
@@ -56,7 +56,7 @@ pipelines:
           secretKey: GCS_SECRET_KEY # use this env variable
           useSsl: true
         localDir: # not needed, it is used for dev/testing
-          enabled: true
+          enabled: false
           path: /tmp/solo-cheetah/data/backup/recordStreams
           mode: 0755
   - name: events-stream-uploader

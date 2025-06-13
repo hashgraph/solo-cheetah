@@ -98,7 +98,7 @@ func (s *s3Handler) ensureBucketExists(ctx context.Context) error {
 
 // syncWithBucket uploads a file to the S3 bucket. It skips the upload if the file already exists with the same checksum.
 func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) (*core.UploadInfo, error) {
-	logx.As().Trace().
+	logx.As().Debug().
 		Str("src", src).
 		Str("object", objectName).
 		Str("bucket", s.bucketConfig.Bucket).
@@ -115,7 +115,7 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 
 	attr, err := s.client.StatObject(ctx, s.bucketConfig.Bucket, objectName, minio.StatObjectOptions{})
 	if err == nil && localChecksum == attr.ETag {
-		logx.As().Trace().
+		logx.As().Info().
 			Str("src", src).
 			Str("object", objectName).
 			Str("md5", attr.ETag).
@@ -132,9 +132,10 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 		}, nil
 	}
 
-	logx.As().Trace().
+	logx.As().Debug().
 		Str("src", src).
 		Str("object", objectName).
+		Str("local_checksum", localChecksum).
 		Str("bucket", s.bucketConfig.Bucket).
 		Msg("Uploading file to bucket")
 
@@ -164,7 +165,7 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 	}
 
 	if info.ETag != latestChecksum {
-		logx.As().Error().
+		logx.As().Warn().
 			Str("src", src).
 			Str("objectName", objectName).
 			Str("expected_md5", latestChecksum).
@@ -188,7 +189,7 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 	logx.As().Info().
 		Str("src", src).
 		Str("object", objectName).
-		Str("md5", info.ETag).
+		Str("checksum", info.ETag).
 		Str("bucket", s.bucketConfig.Bucket).
 		Time("last_modified", info.LastModified).
 		Str("size", fmt.Sprintf("%d bytes", info.Size)).

@@ -47,12 +47,12 @@ func (h *handler) Put(ctx context.Context, marker core.ScannerResult, candidates
 		Str("marker", marker.Path).
 		Str("trace_id", marker.TraceId).
 		Str("storage_type", h.Type()).
-		Str("storage", h.Info()).
+		Str("id", h.Info()).
 		Logger()
 
-	log.Trace().
+	log.Debug().
 		Str("candidates", fmt.Sprintf("%v", candidates)).
-		Msg("Uploading candidate files")
+		Msg("Processing candidate files")
 
 	uploadResults, err := h.runParallel(ctx, candidates)
 	result := core.StorageResult{

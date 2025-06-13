@@ -40,3 +40,49 @@ func TestIsValidExtension(t *testing.T) {
 		})
 	}
 }
+
+func TestComputeDestinationBucketPath(t *testing.T) {
+	tests := []struct {
+		name             string
+		rootDir          string
+		srcFile          string
+		bucketPathPrefix string
+		expected         string
+	}{
+		{
+			name:             "file in root directory",
+			rootDir:          "/data",
+			srcFile:          "/data/file.txt",
+			bucketPathPrefix: "bucket",
+			expected:         "bucket/file.txt",
+		},
+		{
+			name:             "file in subdirectory",
+			rootDir:          "/data",
+			srcFile:          "/data/subdir/file.txt",
+			bucketPathPrefix: "bucket",
+			expected:         "bucket/subdir/file.txt",
+		},
+		{
+			name:             "empty bucket prefix",
+			rootDir:          "/data",
+			srcFile:          "/data/file.txt",
+			bucketPathPrefix: "",
+			expected:         "file.txt",
+		},
+		{
+			name:             "rootDir is not prefix of srcFile",
+			rootDir:          "/other",
+			srcFile:          "/data/file.txt",
+			bucketPathPrefix: "bucket",
+			expected:         "bucket/data/file.txt",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := ComputeDestinationBucketPath(tt.rootDir, tt.srcFile, tt.bucketPathPrefix)
+			assert.Equal(t, tt.expected, result)
+		})
+	}
+}
