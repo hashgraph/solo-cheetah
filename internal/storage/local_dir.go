@@ -150,11 +150,11 @@ func (d *localDirectoryHandler) prepareUploadInfo(src string, dest string, check
 }
 
 // NewLocalDir creates a new local directory storage handler.
-func NewLocalDir(id string, config config.LocalDirConfig, retryConfig config.RetryConfig, rootDir string, fileExtensions []string) (core.Storage, error) {
-	return newLocalDir(id, config, retryConfig, rootDir, fileExtensions)
+func NewLocalDir(id string, config config.LocalDirConfig, retryConfig config.RetryConfig, rootDir string, filePatterns []string) (core.Storage, error) {
+	return newLocalDir(id, config, retryConfig, rootDir, filePatterns)
 }
 
-func newLocalDir(id string, config config.LocalDirConfig, retryConfig config.RetryConfig, rootDir string, fileExtensions []string) (*localDirectoryHandler, error) {
+func newLocalDir(id string, config config.LocalDirConfig, retryConfig config.RetryConfig, rootDir string, filePatterns []string) (*localDirectoryHandler, error) {
 	l := &localDirectoryHandler{
 		handler: &handler{
 			id:          id,

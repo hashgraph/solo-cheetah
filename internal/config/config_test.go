@@ -32,7 +32,7 @@ pipelines:
         checkInterval: 100ms
         minSize: 100
         maxAttempts: 5
-      fileExtensions: [".txt", ".data"]
+      filePatterns: [".txt", ".data"]
       storage:
         s3:
           enabled: false 

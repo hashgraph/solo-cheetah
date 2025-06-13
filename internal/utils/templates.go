@@ -13,14 +13,14 @@ import (
 const TplVarMarkerName = "markerName"
 
 // FindCandidateFiles searches for files matching the specified patterns based on the provided marker.
-func FindCandidateFiles(marker string, fileExtensions []string) ([]string, error) {
-	if len(fileExtensions) == 0 {
+func FindCandidateFiles(marker string, filePatterns []string) ([]string, error) {
+	if len(filePatterns) == 0 {
 		return []string{}, nil
 	}
 
 	markerDir, markerName, _ := fsx.SplitFilePath(marker)
 	var candidates []string
-	for _, tmplStr := range fileExtensions {
+	for _, tmplStr := range filePatterns {
 		tmpl, err := template.New("pattern").Parse(tmplStr)
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse template for file extension '%s': %w", tmplStr, err)

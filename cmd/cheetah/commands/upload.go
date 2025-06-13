@@ -113,7 +113,7 @@ func prepareProcessors(pc *config.PipelineConfig) ([]core.Processor, error) {
 
 		if pc.Processor.Storage.LocalDir.Enabled {
 			localDir, err := storage.NewLocalDir(fmt.Sprintf("dir-%d-%s", i, pc.Name),
-				*pc.Processor.Storage.LocalDir, *pc.Processor.Retry, pc.Scanner.Directory, pc.Processor.FileExtensions)
+				*pc.Processor.Storage.LocalDir, *pc.Processor.Retry, pc.Scanner.Directory, pc.Processor.FilePatterns)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create LocalDir storage: %w", err)
 			}

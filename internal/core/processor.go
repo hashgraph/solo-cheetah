@@ -22,7 +22,7 @@ const DefaultMarkerFileCheckMinSize = 0 // default minimum size for marker files
 type processor struct {
 	id                string
 	storages          []Storage
-	fileExtensions    []string
+	filePatterns      []string
 	flushDelay        time.Duration     // delay before uploading files to allow flushing data files
 	markerCheckConfig markerCheckConfig // configuration for marker file checks
 
@@ -237,7 +237,7 @@ func (p *processor) upload(ctx context.Context, markers <-chan ScannerResult) <-
 					Str("marker", marker.Path).
 					Str("trace_id", marker.TraceId).
 					Int64("marker_file_size", marker.Info.Size()).
-					Str("file_extensions", fmt.Sprintf("%v", p.fileExtensions)).
+					Str("file_patterns", fmt.Sprintf("%v", p.filePatterns)).
 					Str("candidates", fmt.Sprintf("%v", candidates)).
 					Msg("Processor processing marker file")
 
@@ -370,7 +370,7 @@ func (p *processor) remove(ctx context.Context, stored <-chan ProcessorResult) <
 }
 
 func (p *processor) prepareUploadCandidates(marker string) ([]string, error) {
-	return utils.FindCandidateFiles(marker, p.fileExtensions)
+	return utils.FindCandidateFiles(marker, p.filePatterns)
 }
 
 func (p *processor) prepareRemovalCandidates(resp ProcessorResult) []string {
@@ -425,14 +425,14 @@ func NewProcessor(id string, storages []Storage, pc *config.ProcessorConfig) (Pr
 		mc.maxAttempts = pc.MarkerCheckConfig.MaxAttempts
 	}
 
-	return newProcessor(id, storages, pc.FileExtensions, flushDelay, mc)
+	return newProcessor(id, storages, pc.FilePatterns, flushDelay, mc)
 }
 
-func newProcessor(id string, storages []Storage, fileExtensions []string, flushDelay time.Duration, mc markerCheckConfig) (*processor, error) {
+func newProcessor(id string, storages []Storage, filePatterns []string, flushDelay time.Duration, mc markerCheckConfig) (*processor, error) {
 	return &processor{
 		id:                id,
 		storages:          storages,
-		fileExtensions:    fileExtensions,
+		filePatterns:      filePatterns,
 		flushDelay:        flushDelay,
 		markerCheckConfig: mc,
 	}, nil

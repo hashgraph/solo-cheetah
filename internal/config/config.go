@@ -55,8 +55,8 @@ type ProcessorConfig struct {
 	Retry *RetryConfig
 	// Storage contains the storage configuration.
 	Storage *StorageConfig
-	// FileExtensions is a list of file extensions to process.
-	FileExtensions []string
+	// FilePatterns is a list of file patterns to process when a marker file is found.
+	FilePatterns []string
 	// FlushDelay specifies how long to wait to allow data files to flush before starting uploads (e.g., "150ms").
 	FlushDelay string
 	// MarkerCheckConfig contains the configuration for checking marker files before starting to upload.

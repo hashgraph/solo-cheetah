@@ -69,14 +69,14 @@ func TestProcess_Upload_Success(t *testing.T) {
 	storages := []Storage{
 		&mockStorage{id: "mock-storage-1", storageType: "S3"},
 	}
-	fileExtensions := []string{".txt"}
+	filePatterns := []string{".txt"}
 	delay := 150 * time.Millisecond
 	mc := markerCheckConfig{
 		checkInterval: DefaultMarkerFileCheckInterval,
 		maxAttempts:   DefaultMarkerFileCheckMaxAttempts,
 		minSize:       DefaultMarkerFileCheckMinSize,
 	}
-	p, err := newProcessor("test-processor", storages, fileExtensions, delay, mc)
+	p, err := newProcessor("test-processor", storages, filePatterns, delay, mc)
 	require.NoError(t, err)
 
 	stored := p.upload(ctx, items)
@@ -85,7 +85,7 @@ func TestProcess_Upload_Success(t *testing.T) {
 	for result := range stored {
 		require.NoError(t, result.Error)
 		results = append(results, result)
-		require.Contains(t, fileExtensions, filepath.Ext(result.Path))
+		require.Contains(t, filePatterns, filepath.Ext(result.Path))
 	}
 
 	require.Len(t, results, 2)
@@ -134,10 +134,10 @@ func TestProcess_Upload_Failure(t *testing.T) {
 				}
 			}},
 	}
-	fileExtensions := []string{".txt"}
+	filePatterns := []string{".txt"}
 	delay := time.Millisecond * 150
 	mc := markerCheckConfig{}
-	p, err := newProcessor("test-processor", storages, fileExtensions, delay, mc)
+	p, err := newProcessor("test-processor", storages, filePatterns, delay, mc)
 	assert.NoError(t, err)
 	stored := p.upload(ctx, items)
 
@@ -175,10 +175,10 @@ func TestProcess_Remove_Success(t *testing.T) {
 	close(stored)
 
 	// Create a processor instance
-	fileExtensions := []string{".txt"}
+	filePatterns := []string{".txt"}
 	delay := time.Millisecond * 150
 	mc := markerCheckConfig{}
-	p, err := newProcessor("test-processor", nil, fileExtensions, delay, mc)
+	p, err := newProcessor("test-processor", nil, filePatterns, delay, mc)
 	assert.NoError(t, err)
 
 	// Execute the remove function
@@ -220,10 +220,10 @@ func TestProcess_Remove_Failure(t *testing.T) {
 	close(stored)
 
 	// Create a processor instance
-	fileExtensions := []string{".txt"}
+	filePatterns := []string{".txt"}
 	delay := time.Millisecond * 150
 	mc := markerCheckConfig{}
-	p, err := newProcessor("test-processor", nil, fileExtensions, delay, mc)
+	p, err := newProcessor("test-processor", nil, filePatterns, delay, mc)
 	assert.NoError(t, err)
 
 	// Execute the remove function
@@ -246,12 +246,12 @@ func TestProcess_Remove_Failure(t *testing.T) {
 
 func TestNewProcessor_DelayParsing(t *testing.T) {
 	var storages []Storage
-	fileExtensions := []string{".txt"}
+	filePatterns := []string{".txt"}
 
 	// Valid flushDelay
 	pc := &config.ProcessorConfig{
-		FlushDelay:     "250ms",
-		FileExtensions: fileExtensions,
+		FlushDelay:   "250ms",
+		FilePatterns: filePatterns,
 	}
 
 	p, err := NewProcessor("test", storages, pc)
