@@ -26,7 +26,7 @@ pipelines:
       interval: 100ms
       batchSize: 1000
     processor: # each processor can upload to multiple storages concurrently or sequentially
-      maxProcessors: 10
+      maxProcessors: 30
       filePatterns: [ "{{.markerName}}.rcd.gz", "sidecar/{{.markerName}}_*.gz", "{{.markerName}}.rcd_sig" ]
       retry:
         limit: 5
