@@ -55,12 +55,12 @@ type ProcessorConfig struct {
 	Retry *RetryConfig
 	// Storage contains the storage configuration.
 	Storage *StorageConfig
-	// FilePatterns is a list of file patterns to process when a marker file is found.
-	FilePatterns []string
 	// FlushDelay specifies how long to wait to allow data files to flush before starting uploads (e.g., "150ms").
 	FlushDelay string
 	// MarkerCheckConfig contains the configuration for checking marker files before starting to upload.
 	MarkerCheckConfig *MarkerCheckConfig
+	// FileMatcherConfigs is a list of file matcher config to apply to find files to be processed for a marker file
+	FileMatcherConfigs []FileMatcherConfig
 }
 
 type MarkerCheckConfig struct {
@@ -116,6 +116,13 @@ type LocalDirConfig struct {
 	Path string
 	// Mode is the file mode for the directory.
 	Mode os.FileMode
+}
+
+type FileMatcherConfig struct {
+	MatcherType string
+	Directory   string
+	// Patterns is a list of file patterns to process when a marker file is found.
+	Patterns []string
 }
 
 var config = Config{

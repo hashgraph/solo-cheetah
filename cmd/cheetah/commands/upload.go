@@ -6,7 +6,9 @@ import (
 	"github.com/spf13/cobra"
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/internal/core"
-	"golang.hedera.com/solo-cheetah/internal/storage"
+	"golang.hedera.com/solo-cheetah/internal/processorx"
+	"golang.hedera.com/solo-cheetah/internal/scannerx"
+	"golang.hedera.com/solo-cheetah/internal/storagex"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"os"
 	"os/signal"
@@ -55,8 +57,20 @@ func runUpload(ctx context.Context) {
 			continue
 		}
 
+		logx.As().Info().
+			Str("pipeline", pipeline.Name).
+			Str("description", pipeline.Description).
+			Str("scanner_directory", pipeline.Scanner.Directory).
+			Str("scanner_pattern", pipeline.Scanner.Pattern).
+			Str("scanner_interval", pipeline.Scanner.Interval).
+			Int("scanner_batch_size", pipeline.Scanner.BatchSize).
+			Int("max_processors", pipeline.Processor.MaxProcessors).
+			Str("flush_delay", pipeline.Processor.FlushDelay).
+			Str("matchers", fmt.Sprintf("%s", pipeline.Processor.FileMatcherConfigs)).
+			Msg("Starting pipeline")
+
 		// Create scanner
-		scanner, err := core.NewScanner(fmt.Sprintf("scanner-%s", pipeline.Name),
+		scanner, err := scannerx.NewScanner(fmt.Sprintf("scanner-%s", pipeline.Name),
 			pipeline.Scanner.Directory, pipeline.Scanner.Pattern, pipeline.Scanner.BatchSize)
 		if err != nil {
 			logx.As().Error().Err(err).Msg("Failed to create scanner")
@@ -112,8 +126,8 @@ func prepareProcessors(pc *config.PipelineConfig) ([]core.Processor, error) {
 		var storages []core.Storage
 
 		if pc.Processor.Storage.LocalDir.Enabled {
-			localDir, err := storage.NewLocalDir(fmt.Sprintf("dir-%d-%s", i, pc.Name),
-				*pc.Processor.Storage.LocalDir, *pc.Processor.Retry, pc.Scanner.Directory, pc.Processor.FilePatterns)
+			localDir, err := storagex.NewLocalDir(fmt.Sprintf("dir-%d-%s", i, pc.Name),
+				*pc.Processor.Storage.LocalDir, *pc.Processor.Retry, pc.Scanner.Directory)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create LocalDir storage: %w", err)
 			}
@@ -122,7 +136,7 @@ func prepareProcessors(pc *config.PipelineConfig) ([]core.Processor, error) {
 		}
 
 		if pc.Processor.Storage.S3.Enabled {
-			s3, err := storage.NewS3(fmt.Sprintf("s3-%d-%s", i, pc.Name),
+			s3, err := storagex.NewS3(fmt.Sprintf("s3-%d-%s", i, pc.Name),
 				*pc.Processor.Storage.S3, *pc.Processor.Retry, pc.Scanner.Directory)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create S3 storage: %w", err)
@@ -132,7 +146,7 @@ func prepareProcessors(pc *config.PipelineConfig) ([]core.Processor, error) {
 		}
 
 		if pc.Processor.Storage.GCS.Enabled {
-			gcs, err := storage.NewGCSWithS3(fmt.Sprintf("gcs-%d-%s", i, pc.Name),
+			gcs, err := storagex.NewGCSWithS3(fmt.Sprintf("gcs-%d-%s", i, pc.Name),
 				*pc.Processor.Storage.GCS, *pc.Processor.Retry, pc.Scanner.Directory)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create GCS storage: %w", err)
@@ -141,7 +155,7 @@ func prepareProcessors(pc *config.PipelineConfig) ([]core.Processor, error) {
 			storages = append(storages, gcs)
 		}
 
-		p, err := core.NewProcessor(fmt.Sprintf("processor-%d-%s", i, pc.Name), storages, pc.Processor)
+		p, err := processorx.NewProcessor(fmt.Sprintf("processor-%d-%s", i, pc.Name), storages, pc.Processor)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create processor: %w", err)
 		}

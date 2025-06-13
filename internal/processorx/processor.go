@@ -1,10 +1,11 @@
-package core
+package processorx
 
 import (
 	"context"
 	"fmt"
 	"golang.hedera.com/solo-cheetah/internal/config"
-	"golang.hedera.com/solo-cheetah/internal/utils"
+	"golang.hedera.com/solo-cheetah/internal/core"
+	"golang.hedera.com/solo-cheetah/internal/matcherx"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"os"
@@ -20,11 +21,11 @@ const DefaultMarkerFileCheckMaxAttempts = 3
 const DefaultMarkerFileCheckMinSize = 0 // default minimum size for marker files to be considered ready
 
 type processor struct {
-	id                string
-	storages          []Storage
-	filePatterns      []string
-	flushDelay        time.Duration     // delay before uploading files to allow flushing data files
-	markerCheckConfig markerCheckConfig // configuration for marker file checks
+	id                 string
+	storages           []core.Storage
+	fileMatcherConfigs []config.FileMatcherConfig
+	flushDelay         time.Duration     // delay before uploading files to allow flushing data files
+	markerCheckConfig  markerCheckConfig // configuration for marker file checks
 
 }
 
@@ -57,7 +58,7 @@ func (p *processor) Info() string {
 //
 // Notes:
 //   - The function terminates processing if the context is canceled.
-func (p *processor) Process(ctx context.Context, markers <-chan ScannerResult, ech chan<- error) {
+func (p *processor) Process(ctx context.Context, markers <-chan core.ScannerResult, ech chan<- error) {
 	logx.As().Trace().Msg("Processor starting")
 
 	// setup process pipeline
@@ -100,7 +101,7 @@ func (p *processor) applyDelay(ctx context.Context, delay time.Duration) {
 //
 // Returns:
 //   - os.FileInfo of the marker file if it is ready, or an error if the file does not exist or other issues occur.
-func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker ScannerResult) (os.FileInfo, error) {
+func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker core.ScannerResult) (os.FileInfo, error) {
 	// apply a delay to allow flushing data files before checking marker file
 	if p.flushDelay > 0 {
 		p.applyDelay(ctx, p.flushDelay)
@@ -116,7 +117,7 @@ func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker Scann
 		return marker.Info, nil
 	}
 
-	// we will check the marker file size until it reaches the minimum size or we reach the maximum number of attempts
+	// we will check the marker file size until it reaches the minimum size; or we reach the maximum number of attempts
 	attempts := 0
 	markerPath := marker.Path
 	markerInfo := marker.Info
@@ -189,10 +190,10 @@ func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker Scann
 // Notes:
 //   - The returned channel is closed after all files have been processed or the context is cancelled.
 //   - fail fast if any storage operation failed
-func (p *processor) upload(ctx context.Context, markers <-chan ScannerResult) <-chan ProcessorResult {
+func (p *processor) upload(ctx context.Context, markers <-chan core.ScannerResult) <-chan core.ProcessorResult {
 	logx.As().Trace().Msg("Processor upload starting")
 
-	processed := make(chan ProcessorResult)
+	processed := make(chan core.ProcessorResult)
 	go func() {
 		defer close(processed)
 		for marker := range markers {
@@ -215,12 +216,12 @@ func (p *processor) upload(ctx context.Context, markers <-chan ScannerResult) <-
 					continue // skip this file if it is not ready
 				}
 
-				stored := make(chan StorageResult) // shared channel to receive storage results, closed after all storages are done
-				pr := ProcessorResult{
+				stored := make(chan core.StorageResult) // shared channel to receive storage results, closed after all storages are done
+				pr := core.ProcessorResult{
 					Error:   nil,
 					Path:    marker.Path,
 					TraceId: marker.TraceId,
-					Result:  make(map[string]*StorageResult),
+					Result:  make(map[string]*core.StorageResult),
 				}
 
 				candidates, err := p.prepareUploadCandidates(marker.Path)
@@ -237,7 +238,6 @@ func (p *processor) upload(ctx context.Context, markers <-chan ScannerResult) <-
 					Str("marker", marker.Path).
 					Str("trace_id", marker.TraceId).
 					Int64("marker_file_size", marker.Info.Size()).
-					Str("file_patterns", fmt.Sprintf("%v", p.filePatterns)).
 					Str("candidates", fmt.Sprintf("%v", candidates)).
 					Msg("Processor processing marker file")
 
@@ -245,7 +245,7 @@ func (p *processor) upload(ctx context.Context, markers <-chan ScannerResult) <-
 				var wg sync.WaitGroup
 				for _, storage := range p.storages {
 					wg.Add(1)
-					go func(s Storage) {
+					go func(s core.Storage) {
 						defer wg.Done()
 						s.Put(ctx, marker, candidates, stored)
 					}(storage)
@@ -300,7 +300,7 @@ func (p *processor) upload(ctx context.Context, markers <-chan ScannerResult) <-
 // Notes:
 //   - Files with upload errors are skipped and not removed.
 //   - The returned error channel is closed after all files have been processed or if the context is canceled.
-func (p *processor) remove(ctx context.Context, stored <-chan ProcessorResult) <-chan error {
+func (p *processor) remove(ctx context.Context, stored <-chan core.ProcessorResult) <-chan error {
 	sch := make(chan error, 1)
 	go func() {
 		defer close(sch)
@@ -370,10 +370,25 @@ func (p *processor) remove(ctx context.Context, stored <-chan ProcessorResult) <
 }
 
 func (p *processor) prepareUploadCandidates(marker string) ([]string, error) {
-	return utils.FindCandidateFiles(marker, p.filePatterns)
+	var candidates []string
+	for _, mc := range p.fileMatcherConfigs {
+		m, err := matcherx.GetFileMatcher(mc.MatcherType)
+		if err != nil {
+			return nil, fmt.Errorf("unknown file matcher type: %s", mc.MatcherType)
+		}
+
+		matches, err := m.MatchFiles(marker, mc)
+		if err != nil {
+			return nil, fmt.Errorf("failed to match files for marker %s: %w", marker, err)
+		}
+
+		candidates = append(candidates, matches...)
+	}
+
+	return candidates, nil
 }
 
-func (p *processor) prepareRemovalCandidates(resp ProcessorResult) []string {
+func (p *processor) prepareRemovalCandidates(resp core.ProcessorResult) []string {
 	uniqueCandidates := make(map[string]struct{})
 	uniqueCandidates[resp.Path] = struct{}{}
 
@@ -398,7 +413,7 @@ func (p *processor) prepareRemovalCandidates(resp ProcessorResult) []string {
 	return removalCandidates
 }
 
-func NewProcessor(id string, storages []Storage, pc *config.ProcessorConfig) (Processor, error) {
+func NewProcessor(id string, storages []core.Storage, pc *config.ProcessorConfig) (core.Processor, error) {
 	flushDelay := DefaultDelayBeforeUpload
 	var err error
 	if pc.FlushDelay != "" {
@@ -425,15 +440,15 @@ func NewProcessor(id string, storages []Storage, pc *config.ProcessorConfig) (Pr
 		mc.maxAttempts = pc.MarkerCheckConfig.MaxAttempts
 	}
 
-	return newProcessor(id, storages, pc.FilePatterns, flushDelay, mc)
+	return newProcessor(id, storages, pc.FileMatcherConfigs, flushDelay, mc)
 }
 
-func newProcessor(id string, storages []Storage, filePatterns []string, flushDelay time.Duration, mc markerCheckConfig) (*processor, error) {
+func newProcessor(id string, storages []core.Storage, fileMatchersConfigs []config.FileMatcherConfig, flushDelay time.Duration, mc markerCheckConfig) (*processor, error) {
 	return &processor{
-		id:                id,
-		storages:          storages,
-		filePatterns:      filePatterns,
-		flushDelay:        flushDelay,
-		markerCheckConfig: mc,
+		id:                 id,
+		storages:           storages,
+		fileMatcherConfigs: fileMatchersConfigs,
+		flushDelay:         flushDelay,
+		markerCheckConfig:  mc,
 	}, nil
 }

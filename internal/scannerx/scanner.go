@@ -1,10 +1,10 @@
-package core
+package scannerx
 
 import (
 	"context"
 	"fmt"
 	"github.com/google/uuid"
-	"golang.hedera.com/solo-cheetah/internal/utils"
+	"golang.hedera.com/solo-cheetah/internal/core"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"os"
@@ -48,9 +48,9 @@ func (s *scanner) Info() string {
 // Notes:
 //   - The returned channel is closed after all matching files have been processed or if the context is canceled.
 //   - Errors encountered during the scan are sent to the error channel but do not stop the scanning process.
-func (s *scanner) Scan(ctx context.Context, ech chan<- error) <-chan ScannerResult {
+func (s *scanner) Scan(ctx context.Context, ech chan<- error) <-chan core.ScannerResult {
 	counter := 0
-	items := make(chan ScannerResult)
+	items := make(chan core.ScannerResult)
 	go func() {
 		defer s.walker.End()
 		defer close(items)
@@ -97,7 +97,7 @@ func (s *scanner) Scan(ctx context.Context, ech chan<- error) <-chan ScannerResu
 				Msg("Scanner found marker file")
 
 			select {
-			case items <- ScannerResult{Path: path, Info: info, TraceId: traceId}:
+			case items <- core.ScannerResult{Path: path, Info: info, TraceId: traceId}:
 				logx.As().Trace().
 					Str("marker", path).
 					Str("trace_id", traceId).
@@ -140,13 +140,13 @@ func (s *scanner) Scan(ctx context.Context, ech chan<- error) <-chan ScannerResu
 // Notes:
 //   - The scanner uses a Walker to traverse the directory tree.
 //   - The batchSize parameter controls how many directory entries are read in a single operation.
-func NewScanner(id string, rootDir string, pattern string, batchSize int) (Scanner, error) {
+func NewScanner(id string, rootDir string, pattern string, batchSize int) (core.Scanner, error) {
 	return newScanner(id, rootDir, pattern, batchSize)
 }
 
 func newScanner(id string, rootDir string, pattern string, batchSize int) (*scanner, error) {
 	// if pattern contains '*' or '?', it is not a supported pattern. We only allow extension like .rcd_sig
-	if !utils.IsFileExtension(pattern) {
+	if !core.IsFileExtension(pattern) {
 		return nil, fmt.Errorf("invalid file extension '%s'. use file extension without * or regex characters; i.e. '.rcd.gz'", pattern)
 	}
 

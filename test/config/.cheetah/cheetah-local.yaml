@@ -1,6 +1,6 @@
 log:
   fileLogging: true
-  level: Debug
+  level: debug
   directory: test/logs
   fileName: cheetah.log
   maxSize: 100 # in MB
@@ -28,7 +28,12 @@ pipelines:
       batchSize: 1000
     processor: # each processor can upload to multiple storages concurrently or sequentially
       maxProcessors: 30
-      filePatterns: [ "{{.markerName}}.rcd.gz", "sidecar/{{.markerName}}_*.gz", "{{.markerName}}.rcd_sig" ]
+      flushDelay: 100ms
+      fileMatcherConfigs:
+        - matcherType: sequential
+          patterns: ["sidecar/{{.markerName}}_##.gz"]
+#        - matcherType: basic
+#          patterns: [".rcd.gz", ".rcd_sig"]
       retry:
         limit: 5
       storage:

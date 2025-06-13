@@ -1,10 +1,9 @@
-package storage
+package storagex
 
 import (
 	"context"
 	"fmt"
 	"golang.hedera.com/solo-cheetah/internal/core"
-	"golang.hedera.com/solo-cheetah/internal/utils"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"sync"
@@ -108,7 +107,7 @@ func (h *handler) runParallel(ctx context.Context, candidates []string) ([]*core
 			errChan <- fmt.Errorf("candidate file is missing, failed to upload file %s in %s", candidate, h.Type())
 		}
 
-		bucketDest := utils.ComputeDestinationBucketPath(h.rootDir, candidate, h.pathPrefix)
+		bucketDest := core.ComputeDestinationBucketPath(h.rootDir, candidate, h.pathPrefix)
 
 		wg.Add(1)
 		go func(src string, dst string) {
