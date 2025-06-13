@@ -114,61 +114,63 @@ Specify it with the `--config` flag.
 **Example: `test/config/.cheetah/cheetah-local.yaml`**
 ```yaml
 log:
-  fileLogging: true
-  level: Info
-  directory: /app/logs
-  fileName: cheetah.log
-  maxSize: 1
-  maxBackups: 10
-  maxAge: 30
-
+   fileLogging: true
+   level: info
+   directory: test/logs
+   fileName: cheetah.log
+   maxSize: 100 # in MB
+   maxBackups: 10
+   maxAge: 30
 profiling:
-  enabled: true
-  interval: 5s
-  directory: /app/stats
-  enableServer: true
-  serverHost: 0.0.0.0
-  serverPort: 6060
-  maxSize: 100 # in MB
-
+   enabled: false
+   interval: 5s
+   directory: test/stats
+   enableServer: true
+   serverHost: 127.0.0.1
+   serverPort: 6060
+   maxSize: 100 # in MB
 pipelines:
-  - name: record-stream-uploader
-    enabled: true
-    scanner:
-      directory: /app/data/hgcapp/recordStreams
-      pattern: ".rcd_sig" # marker file extension (e.g., ".rcd_sig", ".mf", ".evts_sig")
-      recursive: true
-      interval: 100ms
-      batchSize: 1000
-    processor:
-      maxProcessors: 10
-      filePatterns: [ "{{.markerName}}.rcd.gz", "sidecar/{{.markerName}}_*.gz", "{{.markerName}}.rcd_sig" ]
-      retry:
-        limit: 5
-      storage:
-        s3:
-          enabled: true
-          bucket: cheetah
-          region: us-east-1
-          prefix: streams/record-streams
-          endpoint: localhost:9000
-          accessKey: ${S3_ACCESS_KEY}
-          secretKey: ${S3_SECRET_KEY}
-          useSsl: false
-        gcs:
-          enabled: false
-          bucket: cheetah
-          region: us-east-1
-          prefix: streams/record-streams
-          endpoint: storage.googleapis.com
-          accessKey: ${GCS_ACCESS_KEY}
-          secretKey: ${GCS_SECRET_KEY}
-          useSsl: true
-        localDir:
-          enabled: false
-          path: /app/data/backup/recordStreams
-          mode: 0755
-    stopOnError: false
+   - name: record-stream-uploader
+     enabled: true
+     stopOnError: true
+     scanner:
+        directory: /tmp/solo-cheetah/data/hgcapp/recordStreams #/tmp/solo-cheetah/data/hgcapp/recordStreams
+        pattern: ".rcd_sig"
+        interval: 100ms
+        batchSize: 1000
+     processor: # each processor can upload to multiple storages concurrently or sequentially
+        maxProcessors: 30
+        flushDelay: 100ms
+        fileMatcherConfigs:
+           - matcherType: basic # other types are sequential and glob
+             patterns: [".rcd.gz", ".rcd_sig"] # derives names like {{.markerName}}.rcd.gz and {{.markerName}}.rcd_sig
+           - matcherType: sequential
+             patterns: ["sidecar/{{.markerName}}_##.gz"] # markerName is the name of the marker without the extension
+        retry:
+           limit: 5
+        storage:
+           s3:
+              enabled: true
+              bucket: cheetah
+              region: us-east-1
+              prefix: streams/record-streams
+              endpoint: localhost:9000
+              accessKey: S3_ACCESS_KEY # use this env variable
+              secretKey: S3_SECRET_KEY # use this env variable
+              useSsl: false
+           gcs:
+              enabled: false
+              bucket: lenin-test
+              region: us-east-1
+              prefix: cheetah/streams/record-streams
+              endpoint: storage.googleapis.com
+              accessKey: GCS_ACCESS_KEY # use this env variable
+              secretKey: GCS_SECRET_KEY # use this env variable
+              useSsl: true
+           localDir: # not needed, it is used for dev/testing
+              enabled: false
+              path: /tmp/solo-cheetah/data/backup/recordStreams
+              mode: 0755
 ```
 
 ### Storage Configuration
