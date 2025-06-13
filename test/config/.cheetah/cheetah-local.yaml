@@ -28,7 +28,6 @@ pipelines:
       batchSize: 1000
     processor: # each processor can upload to multiple storages concurrently or sequentially
       maxProcessors: 30
-      flushDelay: 100ms
       fileMatcherConfigs:
         - matcherType: basic
           patterns: [".rcd.gz", ".rcd_sig"]
@@ -60,15 +59,16 @@ pipelines:
           path: /tmp/solo-cheetah/data/backup/recordStreams
           mode: 0755
   - name: events-stream-uploader
-    enabled: false
     stopOnError: true
     scanner:
-      directory: test/data/hgcapp/eventsStreams
+      directory: /app/data/hgcapp/eventsStreams
       pattern: ".evts_sig"
       interval: 100ms
     processor: # each processor can upload to multiple storages concurrently or sequentially
       maxProcessors: 10
-      filePatterns: [ ".evts", ".evts_sig" ]
+      fileMatcherConfigs:
+        - matcherType: basic
+          patterns: [".evts", ".evts_sig"]
       retry:
         limit: 5
       storage:
@@ -90,43 +90,7 @@ pipelines:
           accessKey: GCS_ACCESS_KEY # use this env variable
           secretKey: GCS_SECRET_KEY # use this env variable
           useSsl: true
-        localDir: # not needed, it is used for dev/testing
+        localDir: # not needed, but can be used to store the file locally if needed
           enabled: true
-          path: test/data/backup/eventsStreams
-          mode: 0755
-  - name: block-stream-uploader
-    enabled: false
-    stopOnError: true
-    scanner:
-      directory: /tmp/solo-cheetah/data/hgcapp/blockstreams
-      pattern: ".mf"
-      interval: 100ms
-      batchSize: 1000
-    processor: # each processor can upload to multiple storages concurrently or sequentially
-      maxProcessors: 20
-      filePatterns: [ ".blk.gz" ]
-      retry:
-        limit: 5
-      storage:
-        s3:
-          enabled: true
-          bucket: cheetah
-          region: us-east-1
-          prefix: streams/block-streams
-          endpoint: localhost:9000
-          accessKey: S3_ACCESS_KEY # use this env variable
-          secretKey: S3_SECRET_KEY # use this env variable
-          useSsl: false
-        gcs:
-          enabled: false
-          bucket: lenin-test
-          region: us-east-1
-          prefix: cheetah/streams/block-streams
-          endpoint: storage.googleapis.com
-          accessKey: GCS_ACCESS_KEY # use this env variable
-          secretKey: GCS_SECRET_KEY # use this env variable
-          useSsl: true
-        localDir: # not needed, it is used for dev/testing
-          enabled: false
-          path: /tmp/solo-cheetah/data/backup/block-streams
+          path: /app/data/backup/eventsStreams
           mode: 0755

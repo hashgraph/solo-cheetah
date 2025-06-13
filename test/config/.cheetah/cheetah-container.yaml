@@ -63,7 +63,9 @@ pipelines:
       interval: 100ms
     processor: # each processor can upload to multiple storages concurrently or sequentially
       maxProcessors: 10
-      filePatterns: [ ".evts", ".evts_sig" ]
+      fileMatcherConfigs:
+        - matcherType: basic
+          patterns: [".evts", ".evts_sig"]
       retry:
         limit: 5
       storage:

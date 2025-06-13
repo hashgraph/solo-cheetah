@@ -120,7 +120,6 @@ type LocalDirConfig struct {
 
 type FileMatcherConfig struct {
 	MatcherType string
-	Directory   string
 	// Patterns is a list of file patterns to process when a marker file is found.
 	Patterns []string
 }

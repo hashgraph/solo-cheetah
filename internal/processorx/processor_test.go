@@ -7,6 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/internal/core"
+	"golang.hedera.com/solo-cheetah/internal/matcherx"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"os"
@@ -70,14 +71,21 @@ func TestProcess_Upload_Success(t *testing.T) {
 	storages := []core.Storage{
 		&mockStorage{id: "mock-storage-1", storageType: "S3"},
 	}
-	filePatterns := []string{".txt"}
+
 	delay := 150 * time.Millisecond
 	mc := markerCheckConfig{
 		checkInterval: DefaultMarkerFileCheckInterval,
 		maxAttempts:   DefaultMarkerFileCheckMaxAttempts,
 		minSize:       DefaultMarkerFileCheckMinSize,
 	}
-	p, err := newProcessor("test-processor", storages, filePatterns, delay, mc)
+
+	fileMatcherConfigs := []config.FileMatcherConfig{
+		{
+			MatcherType: matcherx.FileMatcherBasic,
+			Patterns:    []string{".txt"},
+		},
+	}
+	p, err := newProcessor("test-processor", storages, fileMatcherConfigs, delay, mc)
 	require.NoError(t, err)
 
 	stored := p.upload(ctx, items)
@@ -86,7 +94,7 @@ func TestProcess_Upload_Success(t *testing.T) {
 	for result := range stored {
 		require.NoError(t, result.Error)
 		results = append(results, result)
-		require.Contains(t, filePatterns, filepath.Ext(result.Path))
+		require.Contains(t, fileMatcherConfigs[0].Patterns, filepath.Ext(result.Path))
 	}
 
 	require.Len(t, results, 2)
@@ -135,10 +143,16 @@ func TestProcess_Upload_Failure(t *testing.T) {
 				}
 			}},
 	}
-	filePatterns := []string{".txt"}
+
 	delay := time.Millisecond * 150
 	mc := markerCheckConfig{}
-	p, err := newProcessor("test-processor", storages, filePatterns, delay, mc)
+	fileMatcherConfigs := []config.FileMatcherConfig{
+		{
+			MatcherType: matcherx.FileMatcherBasic,
+			Patterns:    []string{".txt"},
+		},
+	}
+	p, err := newProcessor("test-processor", storages, fileMatcherConfigs, delay, mc)
 	assert.NoError(t, err)
 	stored := p.upload(ctx, items)
 
@@ -176,10 +190,15 @@ func TestProcess_Remove_Success(t *testing.T) {
 	close(stored)
 
 	// Create a processor instance
-	filePatterns := []string{".txt"}
 	delay := time.Millisecond * 150
 	mc := markerCheckConfig{}
-	p, err := newProcessor("test-processor", nil, filePatterns, delay, mc)
+	fileMatcherConfigs := []config.FileMatcherConfig{
+		{
+			MatcherType: matcherx.FileMatcherBasic,
+			Patterns:    []string{".txt"},
+		},
+	}
+	p, err := newProcessor("test-processor", nil, fileMatcherConfigs, delay, mc)
 	assert.NoError(t, err)
 
 	// Execute the remove function
@@ -221,10 +240,15 @@ func TestProcess_Remove_Failure(t *testing.T) {
 	close(stored)
 
 	// Create a processor instance
-	filePatterns := []string{".txt"}
 	delay := time.Millisecond * 150
 	mc := markerCheckConfig{}
-	p, err := newProcessor("test-processor", nil, filePatterns, delay, mc)
+	fileMatcherConfigs := []config.FileMatcherConfig{
+		{
+			MatcherType: matcherx.FileMatcherBasic,
+			Patterns:    []string{".txt"},
+		},
+	}
+	p, err := newProcessor("test-processor", nil, fileMatcherConfigs, delay, mc)
 	assert.NoError(t, err)
 
 	// Execute the remove function
@@ -247,12 +271,17 @@ func TestProcess_Remove_Failure(t *testing.T) {
 
 func TestNewProcessor_DelayParsing(t *testing.T) {
 	var storages []core.Storage
-	filePatterns := []string{".txt"}
+	fileMatcherConfigs := []config.FileMatcherConfig{
+		{
+			MatcherType: matcherx.FileMatcherBasic,
+			Patterns:    []string{".txt"},
+		},
+	}
 
 	// Valid flushDelay
 	pc := &config.ProcessorConfig{
 		FlushDelay:         "250ms",
-		FileMatcherConfigs: filePatterns,
+		FileMatcherConfigs: fileMatcherConfigs,
 	}
 
 	p, err := NewProcessor("test", storages, pc)
