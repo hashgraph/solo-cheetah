@@ -59,6 +59,7 @@ func runUpload(ctx context.Context) {
 
 		logx.As().Info().
 			Str("pipeline", pipeline.Name).
+			Int("total_processors", pipeline.Processor.MaxProcessors).
 			Str("description", pipeline.Description).
 			Str("scanner_directory", pipeline.Scanner.Directory).
 			Str("scanner_pattern", pipeline.Scanner.Pattern).

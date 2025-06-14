@@ -7,7 +7,7 @@ log:
   maxBackups: 10
   maxAge: 30
 profiling:
-  enabled: false
+  enabled: true
   interval: 5s
   directory: test/stats
   enableServer: true
