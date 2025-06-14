@@ -102,11 +102,6 @@ func (p *processor) applyDelay(ctx context.Context, delay time.Duration) {
 // Returns:
 //   - os.FileInfo of the marker file if it is ready, or an error if the file does not exist or other issues occur.
 func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker core.ScannerResult) (os.FileInfo, error) {
-	// apply a delay to allow flushing data files before checking marker file
-	if p.flushDelay > 0 {
-		p.applyDelay(ctx, p.flushDelay)
-	}
-
 	// if the marker file is already larger than the minimum size, we can skip waiting
 	if marker.Info != nil && marker.Info.Size() > p.markerCheckConfig.minSize {
 		logx.As().Trace().
@@ -115,6 +110,11 @@ func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker core.
 			Int64("min_size", p.markerCheckConfig.minSize).
 			Msg("Marker file is ready for processing already, no need to wait")
 		return marker.Info, nil
+	}
+
+	// apply a delay to allow flushing data files before checking marker file
+	if p.flushDelay > 0 {
+		p.applyDelay(ctx, p.flushDelay)
 	}
 
 	// we will check the marker file size until it reaches the minimum size; or we reach the maximum number of attempts
