@@ -210,7 +210,27 @@ localDir:
   path: /app/data/backup/recordStreams
   mode: 0755
 ```
+---
+## Profiling
+If profiling is enabled in the config, you can access the pprof profiling server at `http://localhost:6061/debug/pprof/` and snapshot profile at `http://localhost:6060/v1/last-snapshot`
+```
+# check heap profile 
+go tool pprof -http=localhost:8081 http://localhost:6061/debug/pprof/heap
 
+# check goroutine profile 
+go tool pprof -http=localhost:8082 http://localhost:6061/debug/pprof/goroutine
+
+# check custom snapshot profile (CPU and Memory)
+curl -s -v http://localhost:6060/v1/last-snapshot
+```
+--- 
+
+## Load into local cluster
+To load the application into a local Kubernetes cluster, you can use the commands below. It will load the image with tag `ghcr.io/hashgraph/solo-cheetah/cheetah:local`. 
+``` 
+task build:image
+SOLO_CLUSTER_NAME=solo task load
+```
 ---
 
 ## Taskfile Commands
