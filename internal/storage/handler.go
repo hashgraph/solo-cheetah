@@ -52,7 +52,7 @@ func (h *handler) Put(ctx context.Context, marker core.ScannerResult, candidates
 
 	log.Debug().
 		Str("candidates", fmt.Sprintf("%v", candidates)).
-		Msg("Processing candidate files")
+		Msg("Identified candidate files to be uploaded")
 
 	uploadResults, err := h.runParallel(ctx, candidates)
 	result := core.StorageResult{

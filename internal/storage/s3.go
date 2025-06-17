@@ -98,11 +98,11 @@ func (s *s3Handler) ensureBucketExists(ctx context.Context) error {
 
 // syncWithBucket uploads a file to the S3 bucket. It skips the upload if the file already exists with the same checksum.
 func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) (*core.UploadInfo, error) {
-	logx.As().Debug().
+	logx.As().Trace().
 		Str("src", src).
 		Str("object", objectName).
 		Str("bucket", s.bucketConfig.Bucket).
-		Msg("Starting file upload to bucket")
+		Msg("Sync file with the bucket")
 
 	localChecksum, err := fsx.FileMD5(src)
 	if err != nil {
