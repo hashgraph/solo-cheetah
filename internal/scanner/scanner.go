@@ -94,6 +94,7 @@ func (s *scanner) Scan(ctx context.Context, ech chan<- error) <-chan core.Scanne
 				Str("trace_id", traceId).
 				Str("ext", filepath.Ext(path)).
 				Str("pattern", s.pattern).
+				Int64("size", info.Size()).
 				Msg("Scanner found marker file")
 
 			select {
@@ -102,7 +103,6 @@ func (s *scanner) Scan(ctx context.Context, ech chan<- error) <-chan core.Scanne
 					Str("marker", path).
 					Str("trace_id", traceId).
 					Str("scanner", s.Info()).
-					Int64("size", info.Size()).
 					Msg("Scanner added marker file to the queue")
 			case <-ctx.Done():
 				return nil

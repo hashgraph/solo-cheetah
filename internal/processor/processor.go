@@ -103,8 +103,8 @@ func (p *processor) applyDelay(ctx context.Context, delay time.Duration) {
 //   - os.FileInfo of the marker file if it is ready, or an error if the file does not exist or other issues occur.
 func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker core.ScannerResult) (os.FileInfo, error) {
 	// if the marker file is already larger than the minimum size, we can skip waiting
-	if marker.Info != nil && marker.Info.Size() > p.markerCheckConfig.minSize {
-		logx.As().Trace().
+	if marker.Info != nil && marker.Info.Size() >= p.markerCheckConfig.minSize {
+		logx.As().Debug().
 			Str("marker", marker.Path).
 			Int64("size", marker.Info.Size()).
 			Int64("min_size", p.markerCheckConfig.minSize).
