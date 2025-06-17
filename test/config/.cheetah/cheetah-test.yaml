@@ -10,10 +10,11 @@ profiling:
   enabled: true
   interval: 5s
   directory: test/stats
-  enableServer: true
   serverHost: localhost
   serverPort: 6060
   maxSize: 100 # in MB
+  enablePprofServer: true
+  pprofPort: 6061
 #metrics: # TODO
 #    enabled: true
 #    interval: 5s

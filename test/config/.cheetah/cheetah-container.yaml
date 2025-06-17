@@ -14,6 +14,8 @@ profiling:
   serverHost: 0.0.0.0
   serverPort: 6060
   maxSize: 100 # in MB
+  enablePprofServer: true
+  pprofPort: 6061
 pipelines:
   - name: record-stream-uploader
     enabled: true
