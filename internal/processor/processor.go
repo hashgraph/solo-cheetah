@@ -78,18 +78,6 @@ func (p *processor) Process(ctx context.Context, markers <-chan core.ScannerResu
 	logx.As().Trace().Msg("Processing stopped")
 }
 
-func (p *processor) applyDelay(ctx context.Context, delay time.Duration) {
-	timer := time.NewTimer(delay)
-	defer timer.Stop() // Ensure the timer is stopped to release resources
-
-	select {
-	case <-timer.C:
-		// proceed after delay
-	case <-ctx.Done():
-		logx.As().Warn().Msg("Processor context cancelled during delay before upload")
-	}
-}
-
 // waitForMarkerFileToBeReady checks if the marker file is ready for processing by ensuring it has reached the minimum size.
 // It applies a delay before checking the file size to allow for flushing data files.
 // If the marker file is not ready, it will repeatedly check its size until it reaches the minimum size or the maximum number of attempts is reached.
@@ -114,7 +102,7 @@ func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker core.
 
 	// apply a delay to allow flushing data files before checking marker file
 	if p.flushDelay > 0 {
-		p.applyDelay(ctx, p.flushDelay)
+		core.ApplyDelay(ctx, p.flushDelay)
 	}
 
 	// we will check the marker file size until it reaches the minimum size; or we reach the maximum number of attempts
@@ -162,7 +150,7 @@ func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker core.
 				return nil, fmt.Errorf("marker file doesn't exist %s: %w", markerPath, err)
 			}
 
-			p.applyDelay(ctx, p.markerCheckConfig.checkInterval)
+			core.ApplyDelay(ctx, p.markerCheckConfig.checkInterval)
 			attempts++
 		}
 	}

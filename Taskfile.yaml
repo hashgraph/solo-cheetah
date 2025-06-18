@@ -42,6 +42,7 @@ tasks:
     deps:
       - "vendor"
     cmds:
+      - task: "clean"
       - task: "generate"
       - task: "build:cheetah:all"
     sources:

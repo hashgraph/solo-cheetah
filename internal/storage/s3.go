@@ -10,6 +10,7 @@ import (
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"os"
+	"time"
 )
 
 type s3Handler struct {
@@ -250,8 +251,34 @@ func newS3Handler(id string, storageType string, bucketConfig config.BucketConfi
 
 	s3.handler.syncFile = s3.syncWithBucket
 
-	// create bucket so that multiple goroutines do not compete to create the bucket
-	if err := s3.ensureBucketExists(context.Background()); err != nil {
+	// create bucket so that multiple goroutines do not compete to create the same bucket
+	// try up to 5 minutes rather than failing immediately, as S3 api (minio) may take some time to be ready in a k8s cluster
+	err = nil
+	ctx := context.Background()
+	for i := 0; i < 300; i++ {
+		err = s3.ensureBucketExists(context.Background())
+		if err == nil {
+			logx.As().Info().Str("storage_type", storageType).
+				Int("attempt", i).
+				Int("max_attempts", 300).
+				Str("bucket", bucketConfig.Bucket).
+				Str("storage_type", storageType).
+				Str("id", s3.Info()).
+				Msg("Bucket exists or created successfully")
+			break
+		}
+
+		logx.As().Warn().
+			Int("attempt", i).
+			Int("max_attempts", 300).
+			Str("bucket", bucketConfig.Bucket).
+			Str("storage_type", storageType).
+			Str("id", s3.Info()).
+			Msg("Bucket doesn't exist, trying in 1s...")
+		core.ApplyDelay(ctx, time.Second)
+	}
+
+	if err != nil {
 		return nil, err
 	}
 

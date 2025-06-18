@@ -1,9 +1,12 @@
 package core
 
 import (
+	"context"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
+	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // IsFileExtension checks if the provided string is a valid file extension.
@@ -22,4 +25,18 @@ func ComputeDestinationBucketPath(rootDir string, srcFile string, bucketPathPref
 	destDir := filepath.Join(bucketPathPrefix, relSubDirs)
 	dest := fsx.CombineFilePath(destDir, fileName, ext)
 	return filepath.Clean(dest)
+}
+
+func ApplyDelay(ctx context.Context, delay time.Duration) {
+	if delay > 0 {
+		timer := time.NewTimer(delay)
+		defer timer.Stop() // Ensure the timer is stopped to release resources
+
+		select {
+		case <-timer.C:
+			// proceed after delay
+		case <-ctx.Done():
+			logx.As().Warn().Msg("context cancelled during delay")
+		}
+	}
 }
