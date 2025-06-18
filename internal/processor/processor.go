@@ -370,6 +370,13 @@ func (p *processor) prepareUploadCandidates(marker string) ([]string, error) {
 			return nil, fmt.Errorf("failed to match files for marker %s: %w", marker, err)
 		}
 
+		logx.As().Debug().
+			Str("marker", marker).
+			Str("matcher", m.Type()).
+			Str("matches", fmt.Sprintf("%v", matches)).
+			Str("patterns", fmt.Sprintf("%v", mc.Patterns)).
+			Msg("Results of matcher")
+
 		candidates = append(candidates, matches...)
 	}
 

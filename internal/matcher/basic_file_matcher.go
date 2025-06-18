@@ -5,6 +5,7 @@ import (
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/internal/core"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
+	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"os"
 )
 
@@ -35,7 +36,17 @@ func (bm *basicFileMatcher) MatchFiles(marker string, cfg config.FileMatcherConf
 		}
 
 		candidateFile := fsx.CombineFilePath(markerDir, markerName, ext)
+		logx.As().Debug().
+			Str("matcher", bm.Type()).
+			Str("file_pattern", ext).
+			Str("candidate_file", candidateFile).
+			Msg("Checking file")
 		if _, err := os.Stat(candidateFile); err == nil {
+			logx.As().Debug().
+				Str("matcher", bm.Type()).
+				Str("file_pattern", ext).
+				Str("candidate_file", candidateFile).
+				Msg("Found candidate file")
 			matches = append(matches, candidateFile)
 		}
 	}

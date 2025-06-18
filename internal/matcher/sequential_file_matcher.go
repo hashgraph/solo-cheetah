@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
+	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,7 +15,7 @@ var FileMatcherSequential = "sequential"
 
 type sequentialFileMatcher struct{}
 
-func (lm *sequentialFileMatcher) Type() string {
+func (sm *sequentialFileMatcher) Type() string {
 	return FileMatcherSequential
 }
 
@@ -26,7 +27,7 @@ func (lm *sequentialFileMatcher) Type() string {
 // For each pattern, files are collected in sequence starting from 1, stopping at the first missing file.
 // The returned paths are relative to the marker's directory.
 // If no patterns are provided, it returns an empty slice.
-func (lm *sequentialFileMatcher) MatchFiles(marker string, cfg config.FileMatcherConfig) ([]string, error) {
+func (sm *sequentialFileMatcher) MatchFiles(marker string, cfg config.FileMatcherConfig) ([]string, error) {
 	if len(cfg.Patterns) == 0 {
 		return []string{}, nil
 	}
@@ -58,9 +59,18 @@ func (lm *sequentialFileMatcher) MatchFiles(marker string, cfg config.FileMatche
 		var i int
 		for {
 			fileName := fmt.Sprintf(filePattern, i+1)
-
 			candidateFile := filepath.Join(markerDir, fileName)
+			logx.As().Debug().
+				Str("matcher", sm.Type()).
+				Str("file_pattern", filePattern).
+				Str("candidate_file", candidateFile).
+				Msg("Checking file")
 			if _, err := os.Stat(candidateFile); err == nil {
+				logx.As().Debug().
+					Str("matcher", sm.Type()).
+					Str("file_pattern", filePattern).
+					Str("candidate_file", candidateFile).
+					Msg("Found candidate file")
 				matches = append(matches, candidateFile)
 				i++
 			} else {
