@@ -64,7 +64,7 @@ func (sm *sequentialFileMatcher) MatchFiles(marker string, cfg config.FileMatche
 				Str("matcher", sm.Type()).
 				Str("file_pattern", filePattern).
 				Str("candidate_file", candidateFile).
-				Msg("Checking file")
+				Msg("Checking if candidate file exists")
 			if _, err := os.Stat(candidateFile); err == nil {
 				logx.As().Debug().
 					Str("matcher", sm.Type()).
