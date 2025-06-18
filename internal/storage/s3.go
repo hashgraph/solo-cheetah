@@ -154,37 +154,39 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 		return nil, fmt.Errorf("failed to upload file to S3: %w", err)
 	}
 
-	// calculate checksum after upload since file might have modified during upload
-	latestChecksum, err := fsx.FileMD5(src)
-	if err != nil {
-		logx.As().Error().
-			Str("src", src).
-			Str("objectName", objectName).
-			Err(err).
-			Msg("Failed to calculate local file checksum")
-		return nil, fmt.Errorf("failed to calculate local checksum: %w", err)
-	}
-
-	if info.ETag != latestChecksum {
-		logx.As().Warn().
-			Str("src", src).
-			Str("objectName", objectName).
-			Str("expected_md5", latestChecksum).
-			Str("actual_md5", info.ETag).
-			Msg("Checksum mismatch after upload")
-
-		// Get local file info to compare sizes and log details
-		localInfo, err := os.Stat(src)
+	if info.ETag != localChecksum {
+		// re-calculate checksum after upload since file might have modified during upload
+		latestChecksum, err := fsx.FileMD5(src)
 		if err != nil {
 			logx.As().Error().
 				Str("src", src).
 				Str("objectName", objectName).
 				Err(err).
-				Msg("Failed to get local file info")
-			return nil, fmt.Errorf("failed to get local file info: %w", err)
+				Msg("Failed to calculate local file checksum")
+			return nil, fmt.Errorf("failed to calculate local checksum: %w", err)
 		}
-		return nil, fmt.Errorf("checksum mismatch after upload: expected %s, got %s "+
-			"(file_size_in_bucket = %d, file_size_local = %d)", latestChecksum, info.ETag, info.Size, localInfo.Size())
+
+		if info.ETag != latestChecksum {
+			logx.As().Warn().
+				Str("src", src).
+				Str("objectName", objectName).
+				Str("expected_md5", latestChecksum).
+				Str("actual_md5", info.ETag).
+				Msg("Checksum mismatch after upload")
+
+			// Get local file info to compare sizes and log details
+			localInfo, err := os.Stat(src)
+			if err != nil {
+				logx.As().Error().
+					Str("src", src).
+					Str("objectName", objectName).
+					Err(err).
+					Msg("Failed to get local file info")
+				return nil, fmt.Errorf("failed to get local file info: %w", err)
+			}
+			return nil, fmt.Errorf("checksum mismatch after upload: expected %s, got %s "+
+				"(file_size_in_bucket = %d, file_size_local = %d)", latestChecksum, info.ETag, info.Size, localInfo.Size())
+		}
 	}
 
 	logx.As().Info().
