@@ -19,6 +19,7 @@ func IsFileExtension(ext string) bool {
 	return true
 }
 
+// ComputeDestinationBucketPath computes the destination bucket path for a source file.
 func ComputeDestinationBucketPath(rootDir string, srcFile string, bucketPathPrefix string) string {
 	srcDir, fileName, ext := fsx.SplitFilePath(srcFile)
 	relSubDirs := strings.TrimPrefix(filepath.Clean(srcDir), filepath.Clean(rootDir))
@@ -27,6 +28,7 @@ func ComputeDestinationBucketPath(rootDir string, srcFile string, bucketPathPref
 	return filepath.Clean(dest)
 }
 
+// ApplyDelay applies a delay to the execution of the current context.
 func ApplyDelay(ctx context.Context, delay time.Duration) {
 	if delay > 0 {
 		timer := time.NewTimer(delay)

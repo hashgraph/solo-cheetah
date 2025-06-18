@@ -54,7 +54,7 @@ func TestBasicFileMatcher_MatchFiles(t *testing.T) {
 		},
 	}
 
-	matcher := NewGlobFileMatcher()
+	matcher := NewBasicFileMatcher()
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := config.FileMatcherConfig{Patterns: tt.patterns}
