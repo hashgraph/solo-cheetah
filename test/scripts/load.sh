@@ -10,14 +10,10 @@ images=(
   "quay.io/minio/operator:v5.0.7"
   "ghcr.io/hiero-ledger/hiero-mirror-node-explorer/hiero-explorer:24.15.0"
   "ghcr.io/hiero-ledger/hiero-json-rpc-relay:0.67.0"
+  "ghcr.io/hashgraph/solo-cheetah/cheetah:local"
 )
 
-if docker image inspect ghcr.io/hashgraph/solo-cheetah/cheetah:local > /dev/null 2>&1; then
-    # add to images array if it exists
-    images+=("ghcr.io/hashgraph/solo-cheetah/cheetah:local")
-else
-  SOLO_CLUSTER_NAME="${SOLO_CLUSTER_NAME}" task load
-fi
+docker tag solo-cheetah ghcr.io/hashgraph/solo-cheetah/cheetah:local
 
 for img in "${images[@]}"; do
   if ! docker image inspect "$img" > /dev/null 2>&1; then
