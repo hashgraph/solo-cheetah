@@ -269,5 +269,3 @@ export SOLO_CLUSTER_NAME=solo-e2e # change this to your cluster name
 ## License
 
 This project is licensed under the MIT License. See the `LICENSE` file for details.
-```
-This version matches the latest data model and config structure. Adjust paths and environment variables as needed for your deployment.
