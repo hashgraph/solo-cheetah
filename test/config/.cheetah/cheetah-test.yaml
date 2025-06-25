@@ -53,7 +53,7 @@ pipelines:
           endpoint: localhost:9000
           accessKey: GCS_ACCESS_KEY # use this env variable
           secretKey: GCS_SECRET_KEY # use this env variable
-          useSsl: true
+          useSsl: false
         localDir: # not needed, but can be used to store the file locally if needed
           enabled: true
           path: /test/data/backup/recordStreams
