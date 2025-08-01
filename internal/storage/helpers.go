@@ -11,13 +11,13 @@ func ComputeChecksum(src string, checksumType minio.ChecksumType) (string, error
 	var err error
 	var checksum string
 
-	switch checksumType { // it is expected to be UpperCase
+	switch checksumType {
 	case minio.ChecksumSHA256:
 		checksum, err = fsx.FileSha256(src)
 	case minio.ChecksumCRC32C:
 		checksum, err = fsx.FileCRC32C(src)
 	default:
-		return "", fmt.Errorf("unsupported checksum type: %s", checksumType)
+		return "", fmt.Errorf("unsupported or empty checksum type: %q", checksumType)
 	}
 
 	if err != nil {
@@ -31,7 +31,9 @@ func ToMinioChecksumType(checksumType string) (minio.ChecksumType, error) {
 	switch strings.ToUpper(checksumType) {
 	case minio.ChecksumSHA256.String():
 		return minio.ChecksumSHA256, nil
+	case minio.ChecksumCRC32C.String():
+		return minio.ChecksumCRC32C, nil
 	default:
-		return 0, fmt.Errorf("unsupported checksum type: %s", checksumType)
+		return 0, fmt.Errorf("unsupported or empty checksum type: %q", checksumType)
 	}
 }

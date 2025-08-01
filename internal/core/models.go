@@ -121,6 +121,7 @@ type StorageResult struct {
 type UploadInfo struct {
 	Src          string
 	Dest         string
+	ETag         string
 	ChecksumType string
 	Checksum     string
 	Size         int64

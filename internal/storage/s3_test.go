@@ -3,11 +3,9 @@ package storage
 import (
 	"context"
 	"errors"
-	"fmt"
 	"github.com/minio/minio-go/v7"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
-	"github.com/stretchr/testify/require"
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"os"
@@ -104,6 +102,7 @@ func TestS3Handler_SyncWithBucket(t *testing.T) {
 		},
 		client:       mockClient,
 		bucketConfig: bucketConfig,
+		checksumType: minio.ChecksumSHA256,
 		retryConfig:  config.RetryConfig{Limit: 1},
 		bucketExists: make(map[string]bool),
 	}
@@ -113,15 +112,18 @@ func TestS3Handler_SyncWithBucket(t *testing.T) {
 	// Create a source file
 	err := os.WriteFile(srcFile, []byte("test content"), 0644)
 	assert.NoError(t, err)
-	localChecksum, err := fsx.FileMD5(srcFile)
+	localChecksum, err := fsx.FileSha256(srcFile)
 	assert.NoError(t, err)
 
 	objectName := "object.txt"
 
 	// Test case: File already exists in bucket with the same checksum
 	mockClient.On("StatObject", mock.Anything, bucketName, objectName, mock.Anything).Return(minio.ObjectInfo{
-		ETag: localChecksum,
-		Key:  objectName,
+		UserMetadata: map[string]string{
+			KeyChecksumType: h.checksumType.String(),
+			KeyChecksum:     localChecksum,
+		},
+		Key: objectName,
 	}, nil).Once()
 	info, err := h.syncWithBucket(context.Background(), srcFile, objectName)
 	assert.NoError(t, err)
@@ -129,10 +131,19 @@ func TestS3Handler_SyncWithBucket(t *testing.T) {
 	assert.Equal(t, objectName, info.Dest)
 
 	// Test case: File upload succeeds
-	mockClient.On("StatObject", mock.Anything, bucketName, objectName, mock.Anything).Return(minio.ObjectInfo{}, fmt.Errorf("not found")).Once()
+	mockClient.On("StatObject", mock.Anything, bucketName, objectName, mock.Anything).Return(
+		minio.ObjectInfo{}, minio.ErrorResponse{Code: minio.NoSuchKey, Message: "The specified key does not exist"},
+	).Once()
 	mockClient.On("FPutObject", mock.Anything, bucketName, objectName, srcFile, mock.Anything).Return(minio.UploadInfo{
 		ETag: localChecksum,
 		Key:  objectName,
+	}, nil).Once()
+	mockClient.On("StatObject", mock.Anything, bucketName, objectName, mock.Anything).Return(minio.ObjectInfo{
+		UserMetadata: map[string]string{
+			KeyChecksumType: h.checksumType.String(),
+			KeyChecksum:     localChecksum,
+		},
+		Key: objectName,
 	}, nil).Once()
 	info, err = h.syncWithBucket(context.Background(), srcFile, objectName)
 	assert.NoError(t, err)
@@ -140,74 +151,53 @@ func TestS3Handler_SyncWithBucket(t *testing.T) {
 	assert.Equal(t, objectName, info.Dest)
 
 	// Test case: File upload fails
-	mockClient.On("StatObject", mock.Anything, bucketName, objectName, mock.Anything).Return(minio.ObjectInfo{}, fmt.Errorf("not found")).Once()
+	mockClient.On("StatObject", mock.Anything, bucketName, objectName, mock.Anything).Return(
+		minio.ObjectInfo{}, minio.ErrorResponse{Code: minio.NoSuchKey, Message: "The specified key does not exist"},
+	).Once()
 	mockClient.On("FPutObject", mock.Anything, bucketName, objectName, srcFile, mock.Anything).Return(minio.UploadInfo{}, errors.New("upload failed")).Once()
 	info, err = h.syncWithBucket(context.Background(), srcFile, objectName)
 	assert.Error(t, err)
 	assert.Nil(t, info)
 
 	// Test case: File upload fails because of checksum mismatch
-	mockClient.On("StatObject", mock.Anything, bucketName, objectName, mock.Anything).Return(minio.ObjectInfo{}, fmt.Errorf("not found")).Once()
+	mockClient.On("StatObject", mock.Anything, bucketName, objectName, mock.Anything).Return(
+		minio.ObjectInfo{}, minio.ErrorResponse{Code: minio.NoSuchKey, Message: "The specified key does not exist"},
+	).Once()
 	mockClient.On("FPutObject", mock.Anything, bucketName, objectName, srcFile, mock.Anything).Return(minio.UploadInfo{
-		ETag: "invalid",
-		Key:  objectName,
+		Key: objectName,
+	}, nil).Once()
+	mockClient.On("StatObject", mock.Anything, bucketName, objectName, mock.Anything).Return(minio.ObjectInfo{
+		UserMetadata: map[string]string{
+			KeyChecksumType: h.checksumType.String(),
+			KeyChecksum:     "invalid",
+		},
+		Key: objectName,
 	}, nil).Once()
 	info, err = h.syncWithBucket(context.Background(), srcFile, objectName)
 	assert.Error(t, err)
 	assert.Nil(t, info)
-}
 
-func TestChecksumRecalculation(t *testing.T) {
-	tempDir := t.TempDir()
-	defer func() {
-		_ = os.RemoveAll(tempDir)
-	}()
-
-	mockClient := new(mockS3Client)
-	bucketName := "test-bucket"
-	bucketConfig := config.BucketConfig{Bucket: bucketName}
-	h := &s3Handler{
-		handler: &handler{
-			id:          "s3-handler",
-			storageType: TypeS3,
-			pathPrefix:  bucketConfig.Prefix,
-			rootDir:     tempDir,
+	// File exists in bucket but checksum does not match
+	mockClient.On("StatObject", mock.Anything, bucketName, objectName, mock.Anything).Return(minio.ObjectInfo{
+		UserMetadata: map[string]string{
+			KeyChecksumType: h.checksumType.String(),
+			KeyChecksum:     "mismatched-checksum",
 		},
-		client:       mockClient,
-		bucketConfig: bucketConfig,
-		retryConfig:  config.RetryConfig{Limit: 1},
-		bucketExists: make(map[string]bool),
-	}
-
-	srcFile := filepath.Join(tempDir, "source.txt")
-
-	// Create a source file
-	err := os.WriteFile(srcFile, []byte("test content"), 0644)
-	assert.NoError(t, err)
-
-	latestChecksum, err := fsx.FileMD5(srcFile)
-	require.NoError(t, err)
-
-	objectName := "object.txt"
-
-	// Test case: Successful checksum recalculation
-	mockClient.On("StatObject", mock.Anything, bucketName, objectName, mock.Anything).Return(minio.ObjectInfo{}, errors.New("not found")).Twice()
-	mockClient.On("FPutObject", mock.Anything, bucketName, objectName, mock.Anything, mock.Anything).Return(minio.UploadInfo{
-		ETag: latestChecksum,
+		Key: objectName,
+	}, nil).Once()
+	mockClient.On("FPutObject", mock.Anything, bucketName, objectName, srcFile, mock.Anything).Return(minio.UploadInfo{
+		ETag: localChecksum,
 		Key:  objectName,
 	}, nil).Once()
-
-	info, err := h.syncWithBucket(context.Background(), srcFile, objectName)
+	mockClient.On("StatObject", mock.Anything, bucketName, objectName, mock.Anything).Return(minio.ObjectInfo{
+		UserMetadata: map[string]string{
+			KeyChecksumType: h.checksumType.String(),
+			KeyChecksum:     localChecksum,
+		},
+		Key: objectName,
+	}, nil).Once()
+	info, err = h.syncWithBucket(context.Background(), srcFile, objectName)
 	assert.NoError(t, err)
 	assert.NotNil(t, info)
 	assert.Equal(t, objectName, info.Dest)
-
-	// Test case: Checksum mismatch
-	mockClient.On("FPutObject", mock.Anything, bucketName, objectName, mock.Anything, mock.Anything).Return(minio.UploadInfo{
-		ETag: "invalid-checksum", // Simulating a checksum mismatch
-		Key:  objectName,
-	}, nil).Once()
-	info, err = h.syncWithBucket(context.Background(), srcFile, objectName)
-	assert.Error(t, err)
-	assert.Nil(t, info)
 }

@@ -51,7 +51,7 @@ pipelines:
           bucket: cheetah-gcs
           region: us-east-1
           prefix: streams/record-streams
-          endpoint: localhost:9000
+          endpoint: storage.googleapis.com
           accessKey: GCS_ACCESS_KEY # use this env variable
           secretKey: GCS_SECRET_KEY # use this env variable
           useSsl: false
