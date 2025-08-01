@@ -3,9 +3,11 @@ package fsx
 import (
 	"crypto/md5"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"os"
 	"path"
@@ -126,4 +128,31 @@ func FileSha256(filePath string) (string, error) {
 	}
 
 	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+// FileCRC32C computes the CRC32C checksum of the file at filePath and returns it as a hex string.
+func FileCRC32C(filePath string) (string, error) {
+	file, err := os.Open(filePath)
+	if err != nil {
+		return "", err
+	}
+	defer CloseFile(file)
+
+	table := crc32.MakeTable(crc32.Castagnoli)
+	hash := crc32.New(table)
+	_, err = io.Copy(hash, file)
+	if err != nil {
+		return "", err
+	}
+
+	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+// Base64ToHex converts a base64-encoded string to a hex string.
+func Base64ToHex(b64 string) (string, error) {
+	bytes, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(bytes), nil
 }

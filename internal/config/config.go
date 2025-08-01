@@ -104,6 +104,8 @@ type BucketConfig struct {
 	AccessKey string
 	// SecretKey is the secret key for the bucket.
 	SecretKey string
+	// ChecksumType is the type of checksum to use for the bucket.
+	ChecksumType string
 	// UseSSL enables SSL for the bucket connection.
 	UseSSL bool
 }

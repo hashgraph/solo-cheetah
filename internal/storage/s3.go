@@ -16,6 +16,7 @@ import (
 type s3Handler struct {
 	*handler
 	client       s3Client
+	checksumType minio.ChecksumType
 	bucketConfig config.BucketConfig
 	retryConfig  config.RetryConfig
 	bucketExists map[string]bool
@@ -97,52 +98,92 @@ func (s *s3Handler) ensureBucketExists(ctx context.Context) error {
 	return nil
 }
 
-// syncWithBucket uploads a file to the S3 bucket. It skips the upload if the file already exists with the same checksum.
-func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) (*core.UploadInfo, error) {
-	logx.As().Trace().
-		Str("src", src).
-		Str("object", objectName).
-		Str("bucket", s.bucketConfig.Bucket).
-		Msg("Sync file with the bucket")
-
-	localChecksum, err := fsx.FileMD5(src)
+// getExisting checks if the file already exists in the S3 bucket and if its checksum matches the local file's checksum.
+func (s *s3Handler) getExisting(ctx context.Context, src string, objectName string) (string, *core.UploadInfo, error) {
+	srcChecksum, err := ComputeChecksum(src, s.checksumType)
 	if err != nil {
 		logx.As().Error().
 			Str("src", src).
 			Err(err).
 			Msg("Failed to calculate local file checksum")
-		return nil, fmt.Errorf("failed to calculate local checksum: %w", err)
+		return srcChecksum, nil, fmt.Errorf("failed to calculate local checksum: %w", err)
 	}
 
-	attr, err := s.client.StatObject(ctx, s.bucketConfig.Bucket, objectName, minio.StatObjectOptions{})
-	if err == nil && localChecksum == attr.ETag {
-		logx.As().Info().
-			Str("src", src).
-			Str("object", objectName).
-			Str("md5", attr.ETag).
-			Str("bucket", s.bucketConfig.Bucket).
-			Time("last_modified", attr.LastModified).
-			Msg("File already exists in bucket, skipping upload")
-		return &core.UploadInfo{
-			Src:          src,
-			Dest:         attr.Key,
-			ChecksumType: "md5",
-			Checksum:     attr.ETag,
-			Size:         attr.Size,
-			LastModified: attr.LastModified,
-		}, nil
+	attr, err := s.client.StatObject(ctx, s.bucketConfig.Bucket, objectName, minio.StatObjectOptions{
+		Checksum: true,
+	})
+	if err != nil {
+		return srcChecksum, nil, err
+	}
+
+	// If the object exists, check if the checksum match.
+	if attr.ChecksumSHA256 != "" {
+		s3Checksum, err2 := fsx.Base64ToHex(attr.ChecksumSHA256)
+		if err2 != nil {
+			return srcChecksum, nil, fmt.Errorf("failed to convert S3 checksum to hex: %w", err2)
+		}
+
+		if srcChecksum == s3Checksum {
+			logx.As().Info().
+				Str("src", src).
+				Str("object", objectName).
+				Str("etag", attr.ETag).
+				Str("checksum_type", s.checksumType.String()).
+				Str("local_checksum", srcChecksum).
+				Str("remote_checksum", s3Checksum).
+				Str("bucket", s.bucketConfig.Bucket).
+				Time("last_modified", attr.LastModified).
+				Int64("size", attr.Size).
+				Msg("File already exists in bucket")
+			return srcChecksum, &core.UploadInfo{
+				Src:          src,
+				Dest:         attr.Key,
+				ChecksumType: s.bucketConfig.ChecksumType,
+				Checksum:     attr.ChecksumSHA256,
+				Size:         attr.Size,
+				LastModified: attr.LastModified,
+			}, nil
+		} else {
+			logx.As().Warn().
+				Str("src", src).
+				Str("object", objectName).
+				Str("etag", attr.ETag).
+				Str("checksum_type", s.checksumType.String()).
+				Str("local_checksum", srcChecksum).
+				Str("remote_checksum", s3Checksum).
+				Str("bucket", s.bucketConfig.Bucket).
+				Time("last_modified", attr.LastModified).
+				Int64("size", attr.Size).
+				Msg("File exists in bucket but checksum does not match, need to re-upload")
+		}
+	}
+
+	return srcChecksum, nil, nil // If the object does not exist or the checksum does not match, return nil to indicate that an upload is needed.
+}
+
+// syncWithBucket uploads a file to the S3 bucket. It skips the upload if the file already exists with the same checksum.
+func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) (*core.UploadInfo, error) {
+	localChecksum, existing, err := s.getExisting(ctx, src, objectName)
+	if err == nil { // if err is nil, it means the file already exists with the same checksum
+		return existing, nil
+	}
+
+	if minio.ToErrorResponse(err).Code != minio.NoSuchKey {
+		return nil, fmt.Errorf("failed to stat object in S3: %w", err)
 	}
 
 	logx.As().Debug().
 		Str("src", src).
 		Str("object", objectName).
+		Str("checksum_type", s.checksumType.String()).
 		Str("local_checksum", localChecksum).
 		Str("bucket", s.bucketConfig.Bucket).
 		Msg("Uploading file to bucket")
 
-	info, err := s.client.FPutObject(ctx, s.bucketConfig.Bucket, objectName, src, minio.PutObjectOptions{
+	uploaded, err := s.client.FPutObject(ctx, s.bucketConfig.Bucket, objectName, src, minio.PutObjectOptions{
 		SendContentMd5:        true,
 		ConcurrentStreamParts: false,
+		Checksum:              s.checksumType,
 	})
 	if err != nil {
 		logx.As().Error().
@@ -154,27 +195,33 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 		return nil, fmt.Errorf("failed to upload file to S3: %w", err)
 	}
 
-	if info.ETag != localChecksum {
+	remoteChecksum, err := fsx.Base64ToHex(uploaded.ChecksumSHA256)
+	if err != nil {
+		return nil, fmt.Errorf("failed to convert S3 checksum to hex: %w", err)
+	}
+
+	if localChecksum != remoteChecksum {
 		// re-calculate checksum after upload since file might have modified during upload
-		latestChecksum, err := fsx.FileMD5(src)
-		if err != nil {
+		latestChecksum, err2 := ComputeChecksum(src, s.checksumType)
+		if err2 != nil {
 			logx.As().Error().
 				Str("src", src).
 				Str("objectName", objectName).
 				Err(err).
 				Msg("Failed to calculate local file checksum")
-			return nil, fmt.Errorf("failed to calculate local checksum: %w", err)
+			return nil, fmt.Errorf("failed to calculate local checksum: %w", err2)
 		}
 
-		if info.ETag != latestChecksum {
+		if latestChecksum != remoteChecksum {
 			logx.As().Warn().
 				Str("src", src).
 				Str("objectName", objectName).
-				Str("expected_md5", latestChecksum).
-				Str("actual_md5", info.ETag).
+				Str("checksum_type", s.checksumType.String()).
+				Str("local_checksum", latestChecksum).
+				Str("remote_checksum", remoteChecksum).
 				Msg("Checksum mismatch after upload")
 
-			// Get local file info to compare sizes and log details
+			// Get local file info to log details for debugging
 			localInfo, err := os.Stat(src)
 			if err != nil {
 				logx.As().Error().
@@ -184,29 +231,34 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 					Msg("Failed to get local file info")
 				return nil, fmt.Errorf("failed to get local file info: %w", err)
 			}
-			return nil, fmt.Errorf("checksum mismatch after upload: expected %s, got %s "+
-				"(file_size_in_bucket = %d, file_size_local = %d)", latestChecksum, info.ETag, info.Size, localInfo.Size())
+			return nil, fmt.Errorf("checksum (%s) mismatch after upload: expected %q, got %q "+
+				"(file_size_in_bucket = %d, file_size_local = %d)", s.bucketConfig.ChecksumType,
+				latestChecksum, remoteChecksum, uploaded.Size, localInfo.Size())
 		}
 	}
 
 	logx.As().Info().
 		Str("src", src).
 		Str("object", objectName).
-		Str("checksum", info.ETag).
+		Str("etag", uploaded.ETag).
+		Str("checksum", uploaded.ChecksumSHA256).
+		Str("checksum_type", s.checksumType.String()).
+		Str("local_checksum", localChecksum).
+		Str("remote_checksum", remoteChecksum).
 		Str("bucket", s.bucketConfig.Bucket).
-		Time("last_modified", info.LastModified).
-		Str("size", fmt.Sprintf("%d bytes", info.Size)).
+		Time("last_modified", uploaded.LastModified).
+		Str("size", fmt.Sprintf("%d bytes", uploaded.Size)).
 		Str("storage_type", s.Type()).
 		Str("id", s.Info()).
 		Msg("File uploaded successfully to the bucket")
 
 	return &core.UploadInfo{
 		Src:          src,
-		Dest:         info.Key,
-		ChecksumType: "md5",
-		Checksum:     info.ETag,
-		Size:         info.Size,
-		LastModified: info.LastModified,
+		Dest:         uploaded.Key,
+		ChecksumType: s.bucketConfig.ChecksumType,
+		Checksum:     uploaded.ChecksumSHA256,
+		Size:         uploaded.Size,
+		LastModified: uploaded.LastModified,
 	}, nil
 }
 
@@ -220,10 +272,21 @@ func newS3Handler(id string, storageType string, bucketConfig config.BucketConfi
 		return nil, err
 	}
 
+	// convert checksum type to MinIO's ChecksumType, return an error if the type is not supported
+	minioChecksumType, err := ToMinioChecksumType(bucketConfig.ChecksumType)
+	if err != nil {
+		logx.As().Error().
+			Str("checksum_type", bucketConfig.ChecksumType).
+			Err(err).
+			Msg("Failed to convert checksum type for MinIO")
+		return nil, fmt.Errorf("failed to convert checksum type: %w", err)
+	}
+
 	client, err := minio.New(bucketConfig.Endpoint, &minio.Options{
-		Creds:      credentials.NewStaticV4(bucketConfig.AccessKey, bucketConfig.SecretKey, ""),
-		Secure:     bucketConfig.UseSSL,
-		MaxRetries: retryConfig.Limit,
+		Creds:           credentials.NewStaticV4(bucketConfig.AccessKey, bucketConfig.SecretKey, ""),
+		Secure:          bucketConfig.UseSSL,
+		MaxRetries:      retryConfig.Limit,
+		TrailingHeaders: true,
 	})
 	if err != nil {
 		logx.As().Error().
@@ -246,6 +309,7 @@ func newS3Handler(id string, storageType string, bucketConfig config.BucketConfi
 			rootDir:     rootDir,
 		},
 		client:       &minioClientWrapper{client: client},
+		checksumType: minioChecksumType,
 		bucketConfig: bucketConfig,
 		retryConfig:  retryConfig,
 		bucketExists: make(map[string]bool),
