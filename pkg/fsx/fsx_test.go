@@ -112,3 +112,42 @@ func TestFileSha256(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, "6ae8a75555209fd6c44157c0aed8016e763ff435a19cf186f76863140143ff72", hash)
 }
+
+func TestBase64ToHex(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+		wantErr  bool
+	}{
+		{
+			name:     "valid base64",
+			input:    "aGVsbG8gd29ybGQ=", // "hello world"
+			expected: "68656c6c6f20776f726c64",
+			wantErr:  false,
+		},
+		{
+			name:    "invalid base64",
+			input:   "!!!notbase64!!!",
+			wantErr: true,
+		},
+		{
+			name:     "empty string",
+			input:    "",
+			expected: "",
+			wantErr:  false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			hex, err := Base64ToHex(tt.input)
+			if tt.wantErr {
+				assert.Error(t, err)
+			} else {
+				assert.NoError(t, err)
+				assert.Equal(t, tt.expected, hex)
+			}
+		})
+	}
+}

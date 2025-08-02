@@ -25,7 +25,7 @@ type s3TestHandler struct {
 
 func (h *s3TestHandler) loadConfig() error {
 	if h.configFile == "" {
-		h.configFile = path.Join(h.dataDir, "../config/.cheetah", "cheetah-test.yaml")
+		h.configFile = path.Join(h.dataDir, "../config/.cheetah", "cheetah-aws.yaml")
 	}
 
 	return config.Initialize(h.configFile)
