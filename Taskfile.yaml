@@ -72,7 +72,7 @@ tasks:
     deps:
       - task: "hash"
     cmds:
-      - "docker build --build-arg SOURCE_DATE_EPOCH=$(date +%s)  -t solo-cheetah ."
+      - "docker build --build-arg SOURCE_DATE_EPOCH=$(date +%s)  -t ghcr.io/hashgraph/solo-cheetah/cheetah:local ."
 
   run:minio-local:
     cmds:
@@ -88,17 +88,7 @@ tasks:
       - "mkdir -p {{.TempStatsDir}}"
       - "mkdir -p {{.TempRecordStreamsDir}}"
       - "mkdir -p {{.TempEventsStreamsDir}}"
-      - "time docker run -it \
-      -v $(PWD)/test/config:/app/config \
-      -v {{.TempDataDir}}:/app/data \
-      -v {{.TempLogsDir}}:/app/logs \
-      -v {{.TempStatsDir}}:/app/stats \
-      -e S3_ACCESS_KEY=${S3_ACCESS_KEY} \
-      -e S3_SECRET_KEY=${S3_SECRET_KEY} \
-      -e GCS_ACCESS_KEY=${GCS_ACCESS_KEY} \
-      -e GCS_SECRET_KEY=${GCS_SECRET_KEY} \
-      -p 6060:6060 \
-      solo-cheetah upload --config /app/config/.cheetah/cheetah-container.yaml"
+      - ./test/scripts/cheetah-local.sh
 
   run:gen-record-streams: # for testing
     cmds:
