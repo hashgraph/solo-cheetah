@@ -29,6 +29,10 @@ type Walker struct {
 // Notes:
 //   - The batchSize parameter controls how many directory entries are read in a single operation.
 func NewWalker(batchSize int) *Walker {
+	if batchSize <= 0 {
+		batchSize = 1000 // Default batch size if not specified
+	}
+
 	return &Walker{
 		opened:    make(map[string]*os.File),
 		batchSize: batchSize,
@@ -126,6 +130,9 @@ func (w *Walker) walk(path string, info fs.FileInfo, walkFn filepath.WalkFunc) e
 				}
 			}
 		}
+
+		// release memory by deleting the names array
+		names = nil
 	}
 
 	return nil
@@ -186,6 +193,7 @@ func (w *Walker) getOrOpenFile(name string) (*os.File, error) {
 		return nil, err
 	}
 
+	// store, but we expect the client to call End() to close the file
 	w.opened[name] = f
 	return f, nil
 }
@@ -235,6 +243,7 @@ func (w *Walker) End() {
 
 	for _, f := range w.opened {
 		_ = f.Close() // Ignore errors during cleanup
+		f = nil       // Clear the file reference to free memory
 	}
 
 	w.opened = make(map[string]*os.File)
