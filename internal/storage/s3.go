@@ -52,7 +52,7 @@ func (m *minioClientWrapper) IsReachable(endpoint *url.URL) error {
 
 	resp, err := m.httpClient.Head(endpoint.String())
 	if err != nil {
-		return fmt.Errorf("endpoint %s is not reachable: %w", m.minioClient.EndpointURL(), err)
+		return fmt.Errorf("endpoint %s is not reachable: %w", endpoint.String(), err)
 	}
 
 	defer func(Body io.ReadCloser) {
@@ -62,7 +62,7 @@ func (m *minioClientWrapper) IsReachable(endpoint *url.URL) error {
 		}
 	}(resp.Body)
 
-	logx.As().Debug().Str("endpoint", endpoint.String()).Str("status", resp.Status).Msgf("Endpoint is reachable")
+	logx.As().Debug().Str("endpoint", endpoint.String()).Str("status", resp.Status).Msgf("Endpoint is reachable using HEAD request, ignore http status.")
 	return nil
 }
 
@@ -114,15 +114,13 @@ func (s *s3Handler) ensureBucketExists(ctx context.Context) error {
 		return nil
 	}
 
-	// Lock to ensure that only one goroutine can check/create the bucket at a time
-	logx.As().Debug().
-		Str("id", s.Info()).
-		Str("bucket", s.bucketConfig.Bucket).
-		Str("storage_type", s.Type()).
-		Msg("Checking if bucket exists")
-
 	exists, err := s.client.BucketExists(ctx, s.bucketConfig.Bucket)
 	if err != nil {
+		logx.As().Warn().
+			Str("id", s.Info()).
+			Str("bucket", s.bucketConfig.Bucket).
+			Str("storage_type", s.Type()).
+			Msgf("Unable to check for bucket: %s", err.Error())
 		return err
 	}
 

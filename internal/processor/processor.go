@@ -19,7 +19,7 @@ const DefaultDelayBeforeUpload = time.Millisecond * 150
 const DefaultMarkerFileCheckInterval = time.Millisecond * 100
 const DefaultMarkerFileCheckMaxAttempts = 3
 const DefaultMarkerFileCheckMinSize = 0 // default minimum size for marker files to be considered ready
-
+const DefaultMaxWorkPerBatch = 6        // default maximum number of files to process in parallel before taking a rest
 type processor struct {
 	id                 string
 	storages           []core.Storage
@@ -185,6 +185,9 @@ func (p *processor) upload(ctx context.Context, markers <-chan core.ScannerResul
 	processed := make(chan core.ProcessorResult)
 	go func() {
 		defer close(processed)
+
+		totalSinceLastBreak := 0
+		totalProcessed := uint64(0)
 		for marker := range markers {
 			select {
 			case <-ctx.Done():
@@ -252,6 +255,10 @@ func (p *processor) upload(ctx context.Context, markers <-chan core.ScannerResul
 						if pr.Error == nil {
 							pr.Error = fmt.Errorf("%s: %s", resp.Error, resp.MarkerPath) // set the first error
 						}
+
+						// take longer break if there was an error
+						core.ApplyDelay(ctx, p.spawnDelay*10)
+						totalSinceLastBreak = 0
 					}
 
 					pr.Result[resp.Type] = &resp
@@ -264,7 +271,17 @@ func (p *processor) upload(ctx context.Context, markers <-chan core.ScannerResul
 					return
 				}
 
-				core.ApplyDelay(ctx, p.spawnDelay) // Apply a small delay to avoid very quick spawning of jobs
+				totalProcessed++
+				totalSinceLastBreak++
+				if totalSinceLastBreak >= DefaultMaxWorkPerBatch { // take a break after processing a batch of files
+					core.ApplyDelay(ctx, p.spawnDelay) // Apply a small delay to avoid very quick spawning of jobs
+					totalSinceLastBreak = 0
+				}
+
+				logx.As().Debug().
+					Str("id", p.Info()).
+					Uint64("total_processed", totalProcessed).
+					Msg("Processor processed marker file")
 			}
 		}
 	}()

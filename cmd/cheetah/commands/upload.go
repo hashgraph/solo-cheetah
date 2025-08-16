@@ -240,10 +240,17 @@ func startPipeline(ctx context.Context, c *config.PipelineConfig,
 			}
 
 			// delay
-			logx.As().Trace().
+			sleepFor := delay
+			if errorFound {
+				sleepFor = delay * 10 // slow down if error occurred
+			}
+
+			logx.As().Debug().
 				Str("pipeline", c.Name).
-				Dur("interval", delay).Msg("Sleeping before next scan...")
-			time.Sleep(delay)
+				Dur("scan_interval", delay).
+				Dur("actual_sleep", sleepFor).Msg("Sleeping before next scan...")
+
+			time.Sleep(sleepFor)
 		}
 	}
 }

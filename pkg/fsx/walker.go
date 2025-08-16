@@ -2,12 +2,14 @@ package fsx
 
 import (
 	"errors"
+	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"sync"
+	"time"
 )
 
 // Walker is a utility for traversing file trees with a limit on the number of directory entries read at once.
@@ -108,6 +110,10 @@ func (w *Walker) walk(path string, info fs.FileInfo, walkFn filepath.WalkFunc) e
 			}
 		}
 
+		logx.As().Debug().
+			Int("total", len(names)).
+			Msg("Walker loaded files entries from disk")
+
 		// No more entries to read, break the loop
 		if len(names) == 0 {
 			break
@@ -133,6 +139,7 @@ func (w *Walker) walk(path string, info fs.FileInfo, walkFn filepath.WalkFunc) e
 
 		// release memory by deleting the names array
 		names = nil
+		time.Sleep(100 * time.Millisecond) // Sleep between batches to avoid overwhelming the system
 	}
 
 	return nil
