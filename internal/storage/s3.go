@@ -9,64 +9,116 @@ import (
 	"golang.hedera.com/solo-cheetah/internal/core"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
+	"sync"
 	"time"
 )
 
 type s3Handler struct {
 	*handler
 	client       s3Client
+	httpClient   *http.Client
 	bucketConfig config.BucketConfig
 	retryConfig  config.RetryConfig
+
+	mu           sync.Mutex // Mutex to protect concurrent access to bucketExists map
 	bucketExists map[string]bool
 }
 
 // s3Client is an interface that defines the methods for interacting with S3-compatible storage.
-// It is used to abstract the MinIO client to expose limited functionalities, which also allows for mocking in tests.
+// It is used to abstract the MinIO minioClient to expose limited functionalities, which also allows for mocking in tests.
 type s3Client interface {
 	BucketExists(ctx context.Context, bucketName string) (bool, error)
 
 	MakeBucket(ctx context.Context, bucketName string, opts minio.MakeBucketOptions) error
 
-	StatObject(ctx context.Context, bucketName, objectName string, opts minio.StatObjectOptions) (minio.ObjectInfo, error)
+	StatObject(ctx context.Context, bucketName, objectName string, opts minio.StatObjectOptions) (*minio.ObjectInfo, error)
 
-	FPutObject(ctx context.Context, bucketName, objectName, filePath string, opts minio.PutObjectOptions) (minio.UploadInfo, error)
+	FPutObject(ctx context.Context, bucketName, objectName, filePath string, opts minio.PutObjectOptions) (*minio.UploadInfo, error)
 }
 
-// minioClientWrapper is a wrapper around the MinIO client to implement the s3Client interface.
+// minioClientWrapper is a wrapper around the MinIO minioClient to implement the s3Client interface.
 type minioClientWrapper struct {
-	client *minio.Client
+	minioClient *minio.Client
+	httpClient  *http.Client
+}
+
+// IsReachable checks if the S3 endpoint is reachable by sending a HEAD request.
+func (m *minioClientWrapper) IsReachable(endpoint *url.URL) error {
+	defer m.httpClient.CloseIdleConnections()
+
+	resp, err := m.httpClient.Head(endpoint.String())
+	if err != nil {
+		return fmt.Errorf("endpoint %s is not reachable: %w", m.minioClient.EndpointURL(), err)
+	}
+
+	defer func(Body io.ReadCloser) {
+		err = Body.Close()
+		if err != nil {
+			logx.As().Warn().Err(err).Msg("failed to close response body")
+		}
+	}(resp.Body)
+
+	logx.As().Debug().Str("endpoint", endpoint.String()).Str("status", resp.Status).Msgf("Endpoint is reachable")
+	return nil
 }
 
 func (m *minioClientWrapper) BucketExists(ctx context.Context, bucketName string) (bool, error) {
-	return m.client.BucketExists(ctx, bucketName)
+	if err := m.IsReachable(m.minioClient.EndpointURL()); err != nil {
+		return false, err
+	}
+
+	return m.minioClient.BucketExists(ctx, bucketName)
 }
 
 func (m *minioClientWrapper) MakeBucket(ctx context.Context, bucketName string, opts minio.MakeBucketOptions) error {
-	return m.client.MakeBucket(ctx, bucketName, opts)
+	if err := m.IsReachable(m.minioClient.EndpointURL()); err != nil {
+		return err
+	}
+
+	return m.minioClient.MakeBucket(ctx, bucketName, opts)
 }
 
-func (m *minioClientWrapper) StatObject(ctx context.Context, bucketName, objectName string, opts minio.StatObjectOptions) (minio.ObjectInfo, error) {
-	return m.client.StatObject(ctx, bucketName, objectName, opts)
+func (m *minioClientWrapper) StatObject(ctx context.Context, bucketName, objectName string, opts minio.StatObjectOptions) (*minio.ObjectInfo, error) {
+	if err := m.IsReachable(m.minioClient.EndpointURL()); err != nil {
+		return nil, err
+	}
+
+	info, err := m.minioClient.StatObject(ctx, bucketName, objectName, opts)
+	return &info, err
 }
 
-func (m *minioClientWrapper) FPutObject(ctx context.Context, bucketName, objectName, filePath string, opts minio.PutObjectOptions) (minio.UploadInfo, error) {
-	return m.client.FPutObject(ctx, bucketName, objectName, filePath, opts)
+func (m *minioClientWrapper) FPutObject(ctx context.Context, bucketName, objectName, filePath string, opts minio.PutObjectOptions) (*minio.UploadInfo, error) {
+	if err := m.IsReachable(m.minioClient.EndpointURL()); err != nil {
+		return nil, err
+	}
+
+	info, err := m.minioClient.FPutObject(ctx, bucketName, objectName, filePath, opts)
+	return &info, err
 }
 
 // ensureBucketExists checks if the bucket exists in S3. If it doesn't exist, it creates the bucket.
 func (s *s3Handler) ensureBucketExists(ctx context.Context) error {
-	if _, exists := s.bucketExists[s.bucketConfig.Bucket]; exists {
-		logx.As().Trace().
-			Str("storage_type", s.Type()).
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if exists, ok := s.bucketExists[s.bucketConfig.Bucket]; ok && exists {
+		logx.As().Debug().
+			Str("id", s.Info()).
 			Str("bucket", s.bucketConfig.Bucket).
+			Str("storage_type", s.Type()).
 			Msg("Bucket existence confirmed from cache")
 		return nil
 	}
 
-	logx.As().Trace().
-		Str("storage_type", s.Type()).
+	// Lock to ensure that only one goroutine can check/create the bucket at a time
+	logx.As().Debug().
+		Str("id", s.Info()).
 		Str("bucket", s.bucketConfig.Bucket).
+		Str("storage_type", s.Type()).
 		Msg("Checking if bucket exists")
 
 	exists, err := s.client.BucketExists(ctx, s.bucketConfig.Bucket)
@@ -74,31 +126,57 @@ func (s *s3Handler) ensureBucketExists(ctx context.Context) error {
 		return err
 	}
 
-	if !exists {
-		logx.As().Trace().
-			Str("storage_type", s.Type()).
+	if !exists && s.bucketConfig.CreateIfNotExists {
+		logx.As().Debug().
+			Str("id", s.Info()).
 			Str("bucket", s.bucketConfig.Bucket).
+			Str("storage_type", s.Type()).
 			Msg("Bucket does not exist, creating it")
 		if err := s.client.MakeBucket(ctx, s.bucketConfig.Bucket, minio.MakeBucketOptions{Region: s.bucketConfig.Region}); err != nil {
 			logx.As().Error().
-				Str("storage_type", s.Type()).
+				Str("id", s.Info()).
 				Str("bucket", s.bucketConfig.Bucket).
+				Str("storage_type", s.Type()).
 				Err(err).
 				Msg("Failed to create bucket")
 			return fmt.Errorf("failed to create bucket: %w", err)
 		}
-		logx.As().Trace().
-			Str("storage_type", s.Type()).
+
+		logx.As().Info().
+			Str("id", s.Info()).
 			Str("bucket", s.bucketConfig.Bucket).
+			Str("storage_type", s.Type()).
 			Msg("Bucket created successfully")
+
+		exists = true
 	}
 
-	s.bucketExists[s.bucketConfig.Bucket] = true
-	return nil
+	s.bucketExists[s.bucketConfig.Bucket] = exists
+
+	if exists {
+		logx.As().Debug().
+			Str("id", s.Info()).
+			Str("bucket", s.bucketConfig.Bucket).
+			Str("storage_type", s.Type()).
+			Msg("Bucket exists")
+		return nil
+	} else {
+		logx.As().Warn().
+			Str("id", s.Info()).
+			Str("bucket", s.bucketConfig.Bucket).
+			Str("storage_type", s.Type()).
+			Msg("Bucket does not exist")
+	}
+
+	return fmt.Errorf("bucket %q does not exist", s.bucketConfig.Bucket)
 }
 
 // syncWithBucket uploads a file to the S3 bucket. It skips the upload if the file already exists with the same checksum.
 func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) (*core.UploadInfo, error) {
+	if err := s.ensureBucketExists(ctx); err != nil {
+		return nil, err
+	}
+
 	logx.As().Info().
 		Str("id", s.Info()).
 		Str("src", src).
@@ -126,14 +204,17 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 			Str("bucket", s.bucketConfig.Bucket).
 			Time("last_modified", attr.LastModified).
 			Msg("File already exists in bucket, skipping upload")
-		return &core.UploadInfo{
+
+		ret := &core.UploadInfo{
 			Src:          src,
 			Dest:         attr.Key,
 			ChecksumType: "md5",
 			Checksum:     attr.ETag,
 			Size:         attr.Size,
 			LastModified: attr.LastModified,
-		}, nil
+		}
+		attr = nil // Clear attr to avoid holding onto the object info after use
+		return ret, nil
 	}
 
 	logx.As().Debug().
@@ -149,13 +230,13 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 		ConcurrentStreamParts: false,
 	})
 	if err != nil {
-		logx.As().Error().
-			Str("id", s.Info()).
-			Str("src", src).
-			Str("object", objectName).
-			Str("bucket", s.bucketConfig.Bucket).
-			Err(err).
-			Msg("Failed to upload file to bucket")
+		// reset bucket existence cache if the upload fails so that it doesn't retry to upload without
+		// checking bucket existence again. If it was a connection error, it will be picked up earlier rather than
+		// attempting to upload the file again.
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.bucketExists[s.bucketConfig.Bucket] = false
+
 		return nil, fmt.Errorf("failed to upload file to S3: %w", err)
 	}
 
@@ -209,14 +290,17 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 		Str("id", s.Info()).
 		Msg("File uploaded successfully to the bucket")
 
-	return &core.UploadInfo{
+	ret := &core.UploadInfo{
 		Src:          src,
 		Dest:         info.Key,
 		ChecksumType: "md5",
 		Checksum:     info.ETag,
 		Size:         info.Size,
 		LastModified: info.LastModified,
-	}, nil
+	}
+	info = nil // Clear info to avoid holding onto the object info after use
+
+	return ret, nil
 }
 
 // newS3Handler initializes a new S3 handler with the provided configuration and retry settings.
@@ -238,14 +322,14 @@ func newS3Handler(id string, storageType string, bucketConfig config.BucketConfi
 		logx.As().Error().
 			Str("storage_type", storageType).
 			Err(err).
-			Msg("Failed to create MinIO client")
-		return nil, fmt.Errorf("failed to create minio client: %w", err)
+			Msg("Failed to create MinIO minioClient")
+		return nil, fmt.Errorf("failed to create minio minioClient: %w", err)
 	}
 
 	logx.As().Trace().
 		Str("storage_type", storageType).
 		Str("endpoint", bucketConfig.Endpoint).
-		Msg("MinIO client created successfully")
+		Msg("MinIO minioClient created successfully")
 
 	s3 := &s3Handler{
 		handler: &handler{
@@ -254,7 +338,13 @@ func newS3Handler(id string, storageType string, bucketConfig config.BucketConfi
 			pathPrefix:  bucketConfig.Prefix,
 			rootDir:     rootDir,
 		},
-		client:       &minioClientWrapper{client: client},
+		client: &minioClientWrapper{
+			minioClient: client,
+			httpClient: &http.Client{
+				Timeout:   time.Second * 1, // Set a timeout for HTTP requests
+				Transport: http.DefaultTransport,
+			},
+		},
 		bucketConfig: bucketConfig,
 		retryConfig:  retryConfig,
 		bucketExists: make(map[string]bool),
@@ -262,39 +352,39 @@ func newS3Handler(id string, storageType string, bucketConfig config.BucketConfi
 
 	s3.handler.syncFile = s3.syncWithBucket
 
-	// create bucket so that multiple goroutines do not compete to create the same bucket
-	// try up to 5 minutes rather than failing immediately, as S3 api (minio) may take some time to be ready in a k8s cluster
-	err = nil
-	ctx := context.Background()
-	for i := 0; i < 300; i++ {
-		err = s3.ensureBucketExists(ctx)
-		if err == nil {
-			logx.As().Info().
-				Str("storage_type", storageType).
-				Int("attempt", i).
-				Int("max_attempts", 300).
-				Str("bucket", bucketConfig.Bucket).
-				Str("storage_type", storageType).
-				Str("id", s3.Info()).
-				Msg("Bucket exists or created successfully")
-			break
-		}
-
-		logx.As().Warn().
-			Int("attempt", i).
-			Int("max_attempts", 300).
-			Str("bucket", bucketConfig.Bucket).
-			Str("storage_type", storageType).
-			Str("id", s3.Info()).
-			Err(err).
-			Msg("Bucket doesn't exist, trying in 1s...")
-
-		core.ApplyDelay(ctx, time.Second)
-	}
-
-	if err != nil {
-		return nil, err
-	}
+	//// create bucket so that multiple goroutines do not compete to create the same bucket
+	//// try up to 5 minutes rather than failing immediately, as S3 api (minio) may take some time to be ready in a k8s cluster
+	//err = nil
+	//ctx := context.Background()
+	//for i := 0; i < 300; i++ {
+	//	err = s3.ensureBucketExists(ctx)
+	//	if err == nil {
+	//		logx.As().Info().
+	//			Str("storage_type", storageType).
+	//			Int("attempt", i).
+	//			Int("max_attempts", 300).
+	//			Str("bucket", bucketConfig.Bucket).
+	//			Str("storage_type", storageType).
+	//			Str("id", s3.Info()).
+	//			Msg("Bucket exists or created successfully")
+	//		break
+	//	}
+	//
+	//	logx.As().Warn().
+	//		Int("attempt", i).
+	//		Int("max_attempts", 300).
+	//		Str("bucket", bucketConfig.Bucket).
+	//		Str("storage_type", storageType).
+	//		Str("id", s3.Info()).
+	//		Err(err).
+	//		Msg("Bucket doesn't exist, trying in 1s...")
+	//
+	//	core.ApplyDelay(ctx, time.Second)
+	//}
+	//
+	//if err != nil {
+	//	return nil, err
+	//}
 
 	logx.As().Trace().
 		Str("id", s3.Info()).

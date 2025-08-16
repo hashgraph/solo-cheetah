@@ -61,6 +61,8 @@ type ProcessorConfig struct {
 	MarkerCheckConfig *MarkerCheckConfig
 	// FileMatcherConfigs is a list of file matcher config to apply to find files to be processed for a marker file
 	FileMatcherConfigs []FileMatcherConfig
+	// SpawnDelay specifies the delay before spawning a new upload task (e.g., "100ms").
+	SpawnDelay string
 }
 
 type MarkerCheckConfig struct {
@@ -106,6 +108,8 @@ type BucketConfig struct {
 	SecretKey string
 	// UseSSL enables SSL for the bucket connection.
 	UseSSL bool
+	// CreateIfNotExists indicates whether to create the bucket if it does not exist.
+	CreateIfNotExists bool
 }
 
 // LocalDirConfig holds the configuration for a local directory.

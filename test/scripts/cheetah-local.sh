@@ -8,6 +8,8 @@ S3_SECRET_KEY="changeme"
 S3_ENDPOINT="localhost:9000"
 
 docker run --rm --network=host \
+--memory "256m" \
+--cpus "2" \
 -v "${BIN_DIR}":/app/bin \
 -v "${CONFIG_DIR}":/app/config \
 -v "${DATA_DIR}":/app/data \

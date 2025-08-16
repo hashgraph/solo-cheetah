@@ -26,9 +26,9 @@ pipelines:
       directory: /tmp/solo-cheetah/data/hgcapp/recordStreams #/tmp/solo-cheetah/data/hgcapp/recordStreams
       pattern: ".rcd_sig"
       interval: 100ms
-      batchSize: 1000
+      batchSize: 10
     processor: # each processor can upload to multiple storages concurrently or sequentially
-      maxProcessors: 30
+      maxProcessors: 1
       fileMatcherConfigs:
         - matcherType: basic
           patterns: [".rcd.gz", ".rcd_sig"]

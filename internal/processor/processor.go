@@ -25,6 +25,7 @@ type processor struct {
 	storages           []core.Storage
 	fileMatcherConfigs []config.FileMatcherConfig
 	flushDelay         time.Duration     // delay before uploading files to allow flushing data files
+	spawnDelay         time.Duration     // delay before spawning new goroutines for processing
 	markerCheckConfig  markerCheckConfig // configuration for marker file checks
 
 }
@@ -262,6 +263,8 @@ func (p *processor) upload(ctx context.Context, markers <-chan core.ScannerResul
 				case <-ctx.Done():
 					return
 				}
+
+				core.ApplyDelay(ctx, p.spawnDelay) // Apply a small delay to avoid very quick spawning of jobs
 			}
 		}
 	}()
@@ -410,9 +413,17 @@ func (p *processor) prepareRemovalCandidates(resp core.ProcessorResult) []string
 
 func NewProcessor(id string, storages []core.Storage, pc *config.ProcessorConfig) (core.Processor, error) {
 	flushDelay := DefaultDelayBeforeUpload
+	spawnDelay := DefaultDelayBeforeUpload
 	var err error
 	if pc.FlushDelay != "" {
 		flushDelay, err = time.ParseDuration(pc.FlushDelay)
+		if err != nil {
+			return nil, fmt.Errorf("failed to parse flushDelay: %w", err)
+		}
+	}
+
+	if pc.SpawnDelay != "" {
+		spawnDelay, err = time.ParseDuration(pc.SpawnDelay)
 		if err != nil {
 			return nil, fmt.Errorf("failed to parse flushDelay: %w", err)
 		}
@@ -435,15 +446,17 @@ func NewProcessor(id string, storages []core.Storage, pc *config.ProcessorConfig
 		mc.maxAttempts = pc.MarkerCheckConfig.MaxAttempts
 	}
 
-	return newProcessor(id, storages, pc.FileMatcherConfigs, flushDelay, mc)
+	return newProcessor(id, storages, pc.FileMatcherConfigs, flushDelay, spawnDelay, mc)
 }
 
-func newProcessor(id string, storages []core.Storage, fileMatchersConfigs []config.FileMatcherConfig, flushDelay time.Duration, mc markerCheckConfig) (*processor, error) {
+func newProcessor(id string, storages []core.Storage, fileMatchersConfigs []config.FileMatcherConfig,
+	flushDelay time.Duration, spawnDelay time.Duration, mc markerCheckConfig) (*processor, error) {
 	return &processor{
 		id:                 id,
 		storages:           storages,
 		fileMatcherConfigs: fileMatchersConfigs,
 		flushDelay:         flushDelay,
+		spawnDelay:         spawnDelay,
 		markerCheckConfig:  mc,
 	}, nil
 }

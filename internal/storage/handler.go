@@ -64,9 +64,7 @@ func (h *handler) Put(ctx context.Context, marker core.ScannerResult, candidates
 	}
 
 	if err == nil {
-		log.Trace().Msg(fmt.Sprintf("%s successfully handled the marker file", h.Type()))
-	} else {
-		log.Error().Stack().Err(err).Msg(fmt.Sprintf("%s failed to handle file", h.Type()))
+		log.Debug().Msg(fmt.Sprintf("%s successfully handled the marker file", h.Type()))
 	}
 
 	select {
