@@ -48,12 +48,17 @@ func (s *scanner) Info() string {
 // Notes:
 //   - The returned channel is closed after all matching files have been processed or if the context is canceled.
 //   - Errors encountered during the scan are sent to the error channel but do not stop the scanning process.
-func (s *scanner) Scan(ctx context.Context, ech chan<- error) <-chan core.ScannerResult {
-	counter := 0
-	items := make(chan core.ScannerResult)
+func (s *scanner) Scan(ctx context.Context, ech chan<- error) <-chan *core.ScannerResult {
+	logx.As().Info().
+		Str("directory", s.directory).
+		Str("scanner", s.Info()).
+		Msg("Scanner starting to scan directory")
+
+	items := make(chan *core.ScannerResult)
 	go func() {
 		defer s.walker.End()
 		defer close(items)
+		counter := int64(0)
 		err := s.walker.Start(s.directory, func(path string, info os.FileInfo, err error) error {
 			logx.As().Trace().Str("path", path).Msg("scanning path")
 
@@ -95,10 +100,11 @@ func (s *scanner) Scan(ctx context.Context, ech chan<- error) <-chan core.Scanne
 				Str("ext", filepath.Ext(path)).
 				Str("pattern", s.pattern).
 				Int64("size", info.Size()).
+				Int64("files_scanned", counter).
 				Msg("Scanner found marker file")
 
 			select {
-			case items <- core.ScannerResult{Path: path, Info: info, TraceId: traceId}:
+			case items <- &core.ScannerResult{Path: path, Info: info, TraceId: traceId}:
 				logx.As().Trace().
 					Str("marker", path).
 					Str("trace_id", traceId).
@@ -121,6 +127,11 @@ func (s *scanner) Scan(ctx context.Context, ech chan<- error) <-chan core.Scanne
 			case <-ctx.Done():
 			}
 		}
+
+		logx.As().Info().
+			Str("directory", s.directory).
+			Str("scanner", s.Info()).
+			Msg("Scanner finished scanning directory")
 	}()
 
 	return items

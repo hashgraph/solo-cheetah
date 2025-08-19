@@ -42,7 +42,12 @@ func (h *handler) Type() string {
 //   - ctx: The context for managing request deadlines and cancellations.
 //   - marker: The file to be uploaded.
 //   - stored: A channel to send the result of the storage operation.
-func (h *handler) Put(ctx context.Context, marker core.ScannerResult, candidates []string, stored chan<- core.StorageResult) {
+func (h *handler) Put(ctx context.Context, marker *core.ScannerResult, candidates []string, stored chan<- *core.StorageResult) {
+	if marker == nil {
+		logx.As().Error().Msg("Received nil marker, cannot process upload")
+		return
+	}
+
 	log := logx.As().With().
 		Str("marker", marker.Path).
 		Str("trace_id", marker.TraceId).
@@ -70,7 +75,7 @@ func (h *handler) Put(ctx context.Context, marker core.ScannerResult, candidates
 	}
 
 	select {
-	case stored <- result:
+	case stored <- &result:
 	case <-ctx.Done():
 		log.Warn().Msg("Context canceled while uploading to storage")
 	}
@@ -100,8 +105,8 @@ func (h *handler) runParallel(ctx context.Context, candidates []string) ([]*core
 	var results []*core.UploadInfo
 	var mu sync.Mutex
 	var wg sync.WaitGroup
-	errChan := make(chan error, len(candidates))
 
+	errChan := make(chan error, len(candidates))
 	for _, candidate := range candidates {
 		if _, exists := fsx.PathExists(candidate); !exists {
 			errChan <- fmt.Errorf("candidate file is missing, failed to upload file %s in %s", candidate, h.Type())
@@ -127,8 +132,14 @@ func (h *handler) runParallel(ctx context.Context, candidates []string) ([]*core
 	wg.Wait()
 	close(errChan)
 
-	if len(errChan) > 0 {
-		return nil, <-errChan
+	// drain the error channel to collect all errors
+	var errs []error
+	for err := range errChan {
+		errs = append(errs, err)
+	}
+
+	if len(errs) > 0 {
+		return nil, fmt.Errorf("failed to upload candidates %v: %v", candidates, errs)
 	}
 
 	return results, nil

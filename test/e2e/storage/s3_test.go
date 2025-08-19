@@ -76,10 +76,10 @@ func (h *s3TestHandler) createMockFile(t *testing.T, filePath string) string {
 
 	return filePath
 }
-func (h *s3TestHandler) upload(t *testing.T, handler core.Storage, marker core.ScannerResult, files []string) <-chan core.StorageResult {
+func (h *s3TestHandler) upload(t *testing.T, handler core.Storage, marker core.ScannerResult, files []string) <-chan *core.StorageResult {
 
 	// Prepare the ScannerResult
-	stored := make(chan core.StorageResult)
+	stored := make(chan *core.StorageResult)
 
 	// Test Put method
 	go func() {

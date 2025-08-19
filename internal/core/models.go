@@ -19,7 +19,7 @@ import (
 //   - The `Scan` method should support context cancellation to allow graceful termination of the scanning process.
 type Scanner interface {
 	Info() string
-	Scan(ctx context.Context, ech chan<- error) <-chan ScannerResult
+	Scan(ctx context.Context, ech chan<- error) <-chan *ScannerResult
 }
 
 // ScannerResult represents the result of scanning a file or directory.
@@ -49,7 +49,7 @@ type ScannerResult struct {
 //   - The `Process` method should ensure proper error handling and support context cancellation.
 type Processor interface {
 	Info() string
-	Process(ctx context.Context, items <-chan ScannerResult, ech chan<- error)
+	Process(ctx context.Context, items <-chan *ScannerResult, ech chan<- error)
 }
 
 // ProcessorResult represents the result of processing a file through the processor pipeline.
@@ -83,7 +83,7 @@ type ProcessorResult struct {
 type Storage interface {
 	Info() string
 	Type() string
-	Put(ctx context.Context, item ScannerResult, candidates []string, stored chan<- StorageResult)
+	Put(ctx context.Context, item *ScannerResult, candidates []string, stored chan<- *StorageResult)
 }
 
 // StorageResult represents the result of a file storage operation.

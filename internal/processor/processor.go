@@ -58,7 +58,7 @@ func (p *processor) Info() string {
 //
 // Notes:
 //   - The function terminates processing if the context is canceled.
-func (p *processor) Process(ctx context.Context, markers <-chan core.ScannerResult, ech chan<- error) {
+func (p *processor) Process(ctx context.Context, markers <-chan *core.ScannerResult, ech chan<- error) {
 	logx.As().Trace().Msg("Processor starting")
 
 	// setup process pipeline
@@ -89,7 +89,7 @@ func (p *processor) Process(ctx context.Context, markers <-chan core.ScannerResu
 //
 // Returns:
 //   - os.FileInfo of the marker file if it is ready, or an error if the file does not exist or other issues occur.
-func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker core.ScannerResult) (os.FileInfo, error) {
+func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker *core.ScannerResult) (os.FileInfo, error) {
 	// if the marker file is already larger than the minimum size, we can skip waiting
 	if marker.Info != nil && marker.Info.Size() >= p.markerCheckConfig.minSize {
 		logx.As().Debug().
@@ -178,13 +178,18 @@ func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker core.
 // Notes:
 //   - The returned channel is closed after all files have been processed or the context is cancelled.
 //   - fail fast if any storage operation failed
-func (p *processor) upload(ctx context.Context, markers <-chan core.ScannerResult) <-chan core.ProcessorResult {
+func (p *processor) upload(ctx context.Context, markers <-chan *core.ScannerResult) <-chan *core.ProcessorResult {
 	logx.As().Trace().Msg("Processor upload starting")
 
-	processed := make(chan core.ProcessorResult)
+	processed := make(chan *core.ProcessorResult)
 	go func() {
 		defer close(processed)
 		for marker := range markers {
+			if marker == nil {
+				logx.As().Warn().Msg("Received nil marker, skipping upload")
+				continue // skip nil markers
+			}
+		
 			select {
 			case <-ctx.Done():
 				logx.As().Warn().Msg("Processor context cancelled, stopping uploading files")
@@ -204,7 +209,7 @@ func (p *processor) upload(ctx context.Context, markers <-chan core.ScannerResul
 					continue // skip this file if it is not ready
 				}
 
-				stored := make(chan core.StorageResult) // shared channel to receive storage results, closed after all storages are done
+				stored := make(chan *core.StorageResult) // shared channel to receive storage results, closed after all storages are done
 				pr := core.ProcessorResult{
 					Error:   nil,
 					Path:    marker.Path,
@@ -253,15 +258,24 @@ func (p *processor) upload(ctx context.Context, markers <-chan core.ScannerResul
 						}
 					}
 
-					pr.Result[resp.Type] = &resp
+					pr.Result[resp.Type] = &core.StorageResult{
+						Error:         resp.Error,
+						MarkerPath:    resp.MarkerPath,
+						UploadResults: resp.UploadResults,
+						Type:          resp.Type,
+						Handler:       resp.Handler,
+					}
+					resp = nil // release the memory for the response
 				}
 
 				// send to the channel
 				select {
-				case processed <- pr:
+				case processed <- &pr:
 				case <-ctx.Done():
 					return
 				}
+
+				marker = nil // release the memory for the marker
 			}
 		}
 	}()
@@ -288,7 +302,7 @@ func (p *processor) upload(ctx context.Context, markers <-chan core.ScannerResul
 // Notes:
 //   - Files with upload errors are skipped and not removed.
 //   - The returned error channel is closed after all files have been processed or if the context is canceled.
-func (p *processor) remove(ctx context.Context, stored <-chan core.ProcessorResult) <-chan error {
+func (p *processor) remove(ctx context.Context, stored <-chan *core.ProcessorResult) <-chan error {
 	sch := make(chan error, 1)
 	go func() {
 		defer close(sch)
@@ -317,7 +331,9 @@ func (p *processor) remove(ctx context.Context, stored <-chan core.ProcessorResu
 					case <-ctx.Done():
 						return
 					}
-					continue // skip file removal if there was an error
+
+					resp = nil // release the memory for the response
+					continue   // skip file removal if there was an error
 				}
 
 				removalCandidates := p.prepareRemovalCandidates(resp)
@@ -351,6 +367,7 @@ func (p *processor) remove(ctx context.Context, stored <-chan core.ProcessorResu
 							Msg("Removed local file after successful upload")
 					}
 				}
+				resp = nil // release the memory for the response
 			}
 		}
 	}()
@@ -383,7 +400,7 @@ func (p *processor) prepareUploadCandidates(marker string) ([]string, error) {
 	return candidates, nil
 }
 
-func (p *processor) prepareRemovalCandidates(resp core.ProcessorResult) []string {
+func (p *processor) prepareRemovalCandidates(resp *core.ProcessorResult) []string {
 	uniqueCandidates := make(map[string]struct{})
 	uniqueCandidates[resp.Path] = struct{}{}
 

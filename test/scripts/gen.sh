@@ -20,10 +20,13 @@ if [[ -z "$TARGET_DIR" || ! -d "$TARGET_DIR" ]]; then
 fi
 
 # Generate files in batches
+counter=0
 for b in $(seq 1 $BATCHES); do
   echo "Batch: $b"
   for ((i = 0; i < $TOTAL; i++)); do
-    n=$(uuidgen)
+    # n=$(uuidgen)
+    counter=$((counter + 1))
+    n="${counter}"
     marker="${n}.${MARKER_EXT}"
     file="${n}.${FILE_EXT}"
     echo "Generating ${file} (${FILE_SIZE_KB}KB)..."
