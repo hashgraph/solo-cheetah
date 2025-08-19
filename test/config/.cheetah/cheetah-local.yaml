@@ -21,7 +21,7 @@ profiling:
 pipelines:
   - name: record-stream-uploader
     enabled: true
-    stopOnError: true
+    stopOnError: false
     scanner:
       directory: /tmp/solo-cheetah/data/hgcapp/recordStreams #/tmp/solo-cheetah/data/hgcapp/recordStreams
       pattern: ".rcd_sig"
