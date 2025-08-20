@@ -20,16 +20,16 @@ if [[ -z "$TARGET_DIR" || ! -d "$TARGET_DIR" ]]; then
 fi
 
 # Generate files in batches
-for b in $(seq 1 $BATCHES); do
+for b in $(seq 1 "$BATCHES"); do
   echo "Batch: $b"
-  for ((i = 0; i < $TOTAL; i++)); do
+  for ((i = 0; i < TOTAL; i++)); do
     n=$(uuidgen)
     marker="${n}.${MARKER_EXT}"
     file="${n}.${FILE_EXT}"
     echo "Generating ${file} (${FILE_SIZE_KB}KB)..."
-    dd if=/dev/zero of="${TARGET_DIR}/${file}" bs=1K count=${FILE_SIZE_KB} status=none
+    dd if=/dev/zero of="${TARGET_DIR}/${file}" bs=1K count="${FILE_SIZE_KB}" status=none
     touch "${TARGET_DIR}/${marker}"
   done
   echo "Generated $TOTAL files [batch: $i/$BATCHES]. Sleeping for ${DELAY}s..."
-  sleep $DELAY
+  sleep "$DELAY"
 done
