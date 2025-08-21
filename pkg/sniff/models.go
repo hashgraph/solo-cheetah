@@ -41,7 +41,7 @@ type ProfilingConfig struct {
 	EnablePprofServer bool
 	// PprofPort is the port for the pprof server.
 	PprofPort int
-	// FileLogging indicates whether to enable stats being written to file
+	// FileLogging indicates whether to enable stats being written to file.
 	FileLogging bool
 	// Directory is the directory where stats files will be stored.
 	// It creates a file stats.json in the specified directory.
