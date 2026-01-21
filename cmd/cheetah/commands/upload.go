@@ -247,15 +247,16 @@ func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, finished
 
 			// Reload configuration
 			if err := config.Initialize(flagConfig); err != nil {
-				logx.As().Fatal().Err(err).Msg("Failed to initialize config")
+				logx.As().Error().Err(err).Msg("Failed to initialize config")
+				return // exit on config load failure, defer will close the finished channel
 			}
 
 			// restart all pipelines with new configuration
 			ctxPipeline, cancelPipelineCtx = context.WithCancel(ctx)
 			pipelinesDone, pipelineStarted = uc.startPipelines(ctxPipeline, cancelPipelineCtx)
 			if !pipelineStarted {
-				logx.As().Fatal().Msg("Failed to start pipelines, exiting upload controller")
-				return
+				logx.As().Error().Msg("Failed to start pipelines, exiting upload controller")
+				return // exit if no pipelines started, defer will close the finished channel
 			}
 			logx.As().Info().Msg("Pipelines restarted with new configuration")
 		}
