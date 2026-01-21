@@ -3,17 +3,19 @@ package commands
 import (
 	"context"
 	"fmt"
+	_ "net/http/pprof"
+
 	"github.com/spf13/cobra"
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"golang.hedera.com/solo-cheetah/pkg/sniff"
-	_ "net/http/pprof"
 )
 
 var (
 	// Used for flags.
-	flagConfig string
-	flagPoll   bool // exit after execution
+	flagConfig              string
+	flagPoll                bool   // exit after execution
+	flagConfigCheckInterval string // interval for checking config changes (e.g., "30s", "1m")
 
 	rootCmd = &cobra.Command{
 		Use:   "cheetah",
@@ -31,7 +33,8 @@ func init() {
 	cobra.OnInitialize(initConfig)
 
 	rootCmd.PersistentFlags().StringVarP(&flagConfig, "config", "c", "", "config file path")
-	rootCmd.PersistentFlags().BoolVarP(&flagPoll, "poll", "", true, "poll for marker files")
+	rootCmd.PersistentFlags().BoolVarP(&flagPoll, "poll", "", true, "keep polling for marker files and do not exit")
+	rootCmd.PersistentFlags().StringVarP(&flagConfigCheckInterval, "config-check-interval", "", "30s", "interval for checking configuration changes (e.g., 30s, 1m, 5m)")
 
 	// make flags mandatory
 	_ = rootCmd.MarkPersistentFlagRequired("config")

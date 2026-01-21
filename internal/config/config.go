@@ -2,16 +2,23 @@ package config
 
 import (
 	"fmt"
-	"github.com/spf13/viper"
-	"golang.hedera.com/solo-cheetah/pkg/logx"
-	"golang.hedera.com/solo-cheetah/pkg/sniff"
 	"os"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/spf13/viper"
+	"golang.hedera.com/solo-cheetah/pkg/fsx"
+	"golang.hedera.com/solo-cheetah/pkg/logx"
+	"golang.hedera.com/solo-cheetah/pkg/sniff"
 )
 
 // Config holds the global configuration for the application.
 type Config struct {
+	Path        string
+	Hash        string
+	LastModTime time.Time
+
 	// Log contains logging-related configuration.
 	Log *logx.LoggingConfig
 	// Pipelines is a list of pipeline configurations.
@@ -160,11 +167,24 @@ func Initialize(path string) error {
 		return fmt.Errorf("failed to unmarshal configuration: %w", err)
 	}
 
+	stat, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("failed to stat config file: %w", err)
+	}
+
+	// store config file path, last mod time, and hash
+	config.Path = path
+	config.LastModTime = stat.ModTime()
+	config.Hash, err = fsx.FileSha256(path)
+	if err != nil {
+		return fmt.Errorf("failed to compute config file hash: %w", err)
+	}
+
 	initializeNestedStructs()
 
 	// Set values for the pipeline configuration using env vars.
 	// We need this because currently viper won't override the array configuration elements using the env vars.
-	err := overridePipelineConfigWithEnvVars()
+	err = overridePipelineConfigWithEnvVars()
 	if err != nil {
 		return err
 	}
