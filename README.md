@@ -3,18 +3,111 @@
 `solo-cheetah` is a Go-based project for efficient file scanning, processing, and storage management.  
 It supports local and remote storage backends and provides a modular architecture for handling various file operations.
 
+## 📚 Documentation
+
+**Complete documentation is available in the [docs/](./docs/) directory.**
+
+### Quick Links
+- 🚀 **[Getting Started Guide](./docs/GETTING_STARTED.md)** - Start here for quick setup
+- ⚙️ **[Configuration Reference](./docs/CONFIGURATION.md)** - Complete config options
+- 🔧 **[Command Line Options](./docs/COMMAND_LINE_OPTIONS.md)** - All CLI flags
+- 🔄 **[Hot Reload Configuration](./docs/CONFIG_CHECK_INTERVAL.md)** - Dynamic config updates
+- 🔍 **[Troubleshooting Guide](./docs/TROUBLESHOOTING.md)** - Common issues and solutions
+
+**For the full documentation index, see [docs/README.md](./docs/README.md)**
+
+## Quick Start
+
+```bash
+# 1. Download and install
+wget https://github.com/hashgraph/solo-cheetah/releases/latest/download/cheetah-linux-amd64
+chmod +x cheetah-linux-amd64
+sudo mv cheetah-linux-amd64 /usr/local/bin/cheetah
+
+# 2. (Optional) Start MinIO for local S3 testing
+docker run --rm -d -p 9000:9000 -p 9001:9001 --name minio \
+  -e "MINIO_ROOT_USER=solo-cheetah" \
+  -e "MINIO_ROOT_PASSWORD=changeme" \
+  minio/minio server /data --console-address ":9001"
+
+# 3. Create a simple config (config.yaml)
+cat > config.yaml <<EOF
+log:
+  fileLogging: true
+  level: info
+  directory: ./logs
+  fileName: cheetah.log
+  maxSize: 100
+  maxBackups: 10
+  maxAge: 30
+profiling:
+  enabled: false
+  interval: 5s
+  directory: ./stats
+  serverHost: 127.0.0.1
+  serverPort: 6060
+  enablePprofServer: false
+  pprofPort: 6061
+pipelines:
+  - name: upload-logs
+    enabled: true
+    stopOnError: false
+    scanner:
+      directory: /var/log/myapp
+      pattern: ".log"
+      interval: 30s
+      batchSize: 100
+    processor:
+      maxProcessors: 4
+      fileMatcherConfigs:
+        - matcherType: basic
+          patterns: [".log"]
+      retry:
+        limit: 3
+      storage:
+        s3:
+          enabled: true
+          bucket: my-logs-bucket
+          region: us-east-1
+          prefix: logs/
+          endpoint: localhost:9000  # For MinIO
+          accessKey: S3_ACCESS_KEY
+          secretKey: S3_SECRET_KEY
+          useSsl: false
+EOF
+
+# 4. Set S3 credentials (MinIO credentials for local testing)
+export S3_ACCESS_KEY=solo-cheetah
+export S3_SECRET_KEY=changeme
+
+# 5. Run!
+cheetah upload --config config.yaml
+```
+
+**Note:** The `pattern` field accepts file extensions (e.g., `.log`, `.txt`, `.rcd_sig`), not glob patterns like `*.log`.
+
+For detailed instructions, see the [Getting Started Guide](./docs/GETTING_STARTED.md).
+
 ## Features
 
-- File scanning with customizable marker file extensions.
-- S3, GCS, and local directory storage support.
-- Configurable pipelines for scanning and processing.
-- Graceful shutdown handling.
-- Pluggable storage backends.
-- Profiling and metrics support.
+- **Marker-Based Processing** - Monitors for marker files that trigger processing of related files
+- **Dynamic Configuration** - Hot reload without restarts (`--config-check-interval`)
+- **Multiple Storage Backends** - S3, GCS, and local directory support (parallel uploads)
+- **High Performance** - Parallel processing with N configurable workers
+- **Flexible File Matching** - Basic extension matching and sequential numbered file support
+  - Basic matcher: Finds files by extension (e.g., `data.rcd.gz`, `data.rcd_sig`)
+  - Sequential matcher: Finds numbered files (e.g., `sidecar/data_01.gz`, `sidecar/data_02.gz`, ...)
+- **Production Ready** - Graceful shutdown, retry logic, comprehensive logging
+- **Extensible Architecture** - Pluggable storage backends and file matchers
 
-## Usage
+**Architecture**: Scanner → Processor → Storage
+- Scanner finds marker files in batches
+- Processor uses file matchers to find related files for each marker
+- Storage uploads to multiple backends in parallel
 
-Below is an example to run the application locally (macOS) using the published Docker image.
+## Using Docker Image
+
+Below is an example to run cheetah using the published Docker image.
 
 1. **Setup MinIO (in a separate terminal):**
    ```bash
@@ -60,212 +153,68 @@ This starts MinIO on `localhost:9000` and the console on `localhost:9001`.
 
 # Development
 
-## Prerequisites
-
-- **Go**: v1.20 or later
-- **Task**: Install [Task](https://taskfile.dev/) for automation
-
----
-
-## Building the Project
-
-1. Clone the repository:
-   ```bash
-   git clone https://github.com/leninmehedy/solo-cheetah.git
-   cd solo-cheetah
-   ```
-
-2. Build the executables:
-   ```bash
-   task build
-   ```
-
----
-
-## Running the Project
-
-1. (Optional) Start MinIO:
-   ```bash
-   task run:minio-local
-   ```
-
-2. Set environment variables:
-   ```bash
-   export S3_ENDPOINT=0.0.0.0:9000
-   export S3_ACCESS_KEY=solo-cheetah
-   export S3_SECRET_KEY=changeme
-   export GCS_ENDPOINT=0.0.0.0:9000
-   export GCS_ACCESS_KEY=solo-cheetah
-   export GCS_SECRET_KEY=changeme
-   ```
-
-3. Run cheetah:
-   ```bash
-   task run -- upload --config test/config/.cheetah/cheetah-local.yaml
-   ```
+**For developers:** See the comprehensive [Development Guide](./docs/DEVELOPMENT.md) for:
+- Building from source
+- Running locally
+- Testing and linting
+- Profiling and debugging
+- Docker development
+- Contributing guidelines
 
 ---
 
 ## Configuration
 
-The configuration file defines pipelines, storage backends, and other settings.  
-Specify it with the `--config` flag.
+Solo Cheetah uses YAML configuration files to define pipelines, storage backends, and processing behavior.
 
-**Example: `test/config/.cheetah/cheetah-local.yaml`**
-```yaml
-log:
-   fileLogging: true
-   level: info
-   directory: test/logs
-   fileName: cheetah.log
-   maxSize: 100 # in MB
-   maxBackups: 10
-   maxAge: 30
-profiling:
-   enabled: false
-   interval: 5s
-   directory: test/stats
-   enableServer: true
-   serverHost: 127.0.0.1
-   serverPort: 6060
-   maxSize: 100 # in MB
-pipelines:
-   - name: record-stream-uploader
-     enabled: true
-     stopOnError: true
-     scanner:
-        directory: /tmp/solo-cheetah/data/hgcapp/recordStreams #/tmp/solo-cheetah/data/hgcapp/recordStreams
-        pattern: ".rcd_sig"
-        interval: 100ms
-        batchSize: 1000
-     processor: # each processor can upload to multiple storages concurrently or sequentially
-        maxProcessors: 30
-        flushDelay: 100ms
-        fileMatcherConfigs:
-           - matcherType: basic # other types are sequential and glob
-             patterns: [".rcd.gz", ".rcd_sig"] # derives names like {{.markerName}}.rcd.gz and {{.markerName}}.rcd_sig
-           - matcherType: sequential
-             patterns: ["sidecar/{{.markerName}}_##.gz"] # markerName is the name of the marker without the extension
-        retry:
-           limit: 5
-        storage:
-           s3:
-              enabled: true
-              bucket: cheetah
-              region: us-east-1
-              prefix: streams/record-streams
-              endpoint: localhost:9000
-              accessKey: S3_ACCESS_KEY # use this env variable
-              secretKey: S3_SECRET_KEY # use this env variable
-              useSsl: false
-           gcs:
-              enabled: false
-              bucket: lenin-test
-              region: us-east-1
-              prefix: cheetah/streams/record-streams
-              endpoint: storage.googleapis.com
-              accessKey: GCS_ACCESS_KEY # use this env variable
-              secretKey: GCS_SECRET_KEY # use this env variable
-              useSsl: true
-           localDir: # not needed, it is used for dev/testing
-              enabled: false
-              path: /tmp/solo-cheetah/data/backup/recordStreams
-              mode: 0755
+**📖 Complete configuration guide:** [docs/CONFIGURATION.md](./docs/CONFIGURATION.md)
+
+### Configuration File Location
+
+Specify your configuration with the `--config` flag:
+
+```bash
+cheetah upload --config /path/to/config.yaml
 ```
 
-### Storage Configuration
+### Example Configurations
 
-Each backend can be enabled or disabled independently.
+The repository includes working examples in `test/config/.cheetah/`:
+- **`cheetah-local.yaml`** - Local development with MinIO
+- **`cheetah-container.yaml`** - Docker container deployment
 
-#### S3 Storage
-```yaml
-s3:
-  enabled: true
-  bucket: cheetah
-  region: us-east-1
-  prefix: streams/record-streams
-  endpoint: localhost:9000
-  accessKey: ${S3_ACCESS_KEY}
-  secretKey: ${S3_SECRET_KEY}
-  useSsl: false
-```
+See [docs/CONFIGURATION.md](./docs/CONFIGURATION.md) for complete documentation of all configuration options including:
+- Pipeline configuration
+- Scanner settings (directory, pattern, interval)
+- Processor options (workers, matchers, retry)
+- Storage backends (S3, GCS, Local Directory)
+- Logging and profiling
 
-#### GCS Storage
-```yaml
-gcs:
-  enabled: false
-  bucket: cheetah
-  region: us-east-1
-  prefix: streams/record-streams
-  endpoint: storage.googleapis.com
-  accessKey: ${GCS_ACCESS_KEY}
-  secretKey: ${GCS_SECRET_KEY}
-  useSsl: true
-```
-
-#### Local Directory
-```yaml
-localDir:
-  enabled: false
-  path: /app/data/backup/recordStreams
-  mode: 0755
-```
 ---
-## Profiling
-If profiling is enabled in the config, you can access the pprof profiling server at `http://localhost:6061/debug/pprof/` and snapshot profile at `http://localhost:6060/v1/last-snapshot`
-```
-# check heap profile 
-go tool pprof -http=localhost:8081 http://localhost:6061/debug/pprof/heap
 
-# check goroutine profile 
-go tool pprof -http=localhost:8082 http://localhost:6061/debug/pprof/goroutine
+## Resources
 
-# check custom snapshot profile (CPU and Memory)
-curl -s -v http://localhost:6060/v1/last-snapshot
-```
---- 
+### Documentation
+- 📚 **[Complete Documentation](./docs/README.md)** - Full documentation index
+- 🚀 **[Getting Started](./docs/GETTING_STARTED.md)** - Quick start guide
+- ⚙️ **[Configuration Guide](./docs/CONFIGURATION.md)** - All configuration options
+- 🏗️ **[Architecture Guide](./docs/ARCHITECTURE.md)** - Detailed system architecture
+- 🔧 **[CLI Reference](./docs/COMMAND_LINE_OPTIONS.md)** - Command-line flags
+- 🔄 **[Hot Reload Guide](./docs/CONFIG_CHECK_INTERVAL.md)** - Dynamic configuration
+- 🔍 **[Troubleshooting](./docs/TROUBLESHOOTING.md)** - Common issues
+- 🏗️ **[Development Guide](./docs/DEVELOPMENT.md)** - Developer documentation
 
-## Load into local cluster
-To load the application into a local Kubernetes cluster, you can use the commands below. It will load the image with tag `ghcr.io/hashgraph/solo-cheetah/cheetah:local`. 
-``` 
-task build:image
-SOLO_CLUSTER_NAME=solo task load
-```
-## Use a local docker proxy
-It is recommended to use a local Docker registry proxy to speed up image pulls and cache images.
+### Community & Support
+- 🐛 **[Report Issues](https://github.com/hashgraph/solo-cheetah/issues)** - Bug reports and feature requests
+- 💬 **[Discussions](https://github.com/hashgraph/solo-cheetah/discussions)** - Questions and community help
+- 📖 **[Wiki](https://github.com/hashgraph/solo-cheetah/wiki)** - Additional guides and tips
 
-- Start the proxy server (Note: this doesn't yet work for gcr.io)
-```sh
-export DOCKER_REGISTRY_PROXY=localhost:3128
-export DOCKER_MIRROR_CACHE=$HOME/docker_mirror_cache # change this to your preferred cache location
-export DOCKER_MIRROR_CERTS=$HOME/docker_mirror_certs # change this to your preferred certs location
-mkdir -p $DOCKER_MIRROR_CACHE $DOCKER_MIRROR_CERTS
-docker run --rm --name docker_registry_proxy -it \
-       --net kind --hostname docker-registry-proxy \
-       -p 0.0.0.0:3128:3128 -e ENABLE_MANIFEST_CACHE=true \
-       -e REGISTRIES="docker.io registry.k8s.io quay.io ghcr.io" \
-       -v $DOCKER_MIRROR_CACHE:/docker_mirror_cache \
-       -v $DOCKER_MIRROR_CERTS:/ca \
-       rpardini/docker-registry-proxy:0.6.5
-```
-- Create your cluster if not already created e.g. `solo-e2e`
-- Set docker proxy for your kind cluster
-```sh
-export SOLO_CLUSTER_NAME=solo-e2e # change this to your cluster name
-./test/scripts/setup-docker-proxy.sh "${SOLO_CLUSTER_NAME}" 
-```
-
-## Taskfile Commands
-
-- **Build:** `task build`
-- **Run:** `task run`
-- **Test:** `task test`
-- **Lint:** `task lint`
-- **Build Docker Image:** `task build:image`
-- **Run Docker Container:** `task run:image`
+### Development
+- 🏗️ **[Contributing Guide](./CONTRIBUTING.md)** - How to contribute
+- 📋 **[Releases](https://github.com/hashgraph/solo-cheetah/releases)** - Download binaries
 
 ---
 
 ## License
 
-This project is licensed under the MIT License. See the `LICENSE` file for details.
+This project is licensed under the Apache License 2.0. See the [LICENSE](./LICENSE) file for details.

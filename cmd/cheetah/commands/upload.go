@@ -38,12 +38,56 @@ var uploadCmd = &cobra.Command{
 
 // uploadController manages the lifecycle of all upload pipelines and handles configuration reloads.
 // It coordinates Scanner, Processor, and Storage components for each pipeline.
+//
+// Responsibilities:
+//   - Initializes and starts upload pipelines based on configuration
+//   - Monitors configuration file for changes (hot reload)
+//   - Gracefully stops and restarts pipelines when configuration changes
+//   - Handles OS signals (SIGINT, SIGTERM) for graceful shutdown
+//   - Manages pipeline lifecycle (start, run, stop)
+//
+// The naming pattern (uploadController) allows for future extensibility:
+//   - downloadController: could manage download operations
+//   - syncController: could handle bidirectional synchronization
+//   - migrationController: could manage data migration workflows
 type uploadController struct{}
 
+// newUploadController creates a new instance of uploadController.
+// The controller is stateless and relies on the global configuration.
+//
+// Returns:
+//   - *uploadController: a new upload controller instance
 func newUploadController() *uploadController {
 	return &uploadController{}
 }
 
+// run is the main entry point for the upload controller.
+// It initializes the configuration, starts profiling, and launches upload pipelines.
+//
+// The method handles:
+//   - Configuration initialization from the --config flag
+//   - Starting profiling if enabled
+//   - Parsing and validating the --config-check-interval flag
+//   - Starting upload pipelines with hot reload capability
+//   - Listening for OS signals (SIGINT/SIGTERM) for graceful shutdown
+//   - Context cancellation for coordinated shutdown
+//
+// Parameters:
+//   - ctx: Context for cancellation and timeout control
+//
+// Returns:
+//   - error: any error encountered during initialization or shutdown
+//
+// Flow:
+//  1. Initialize configuration from file
+//  2. Start profiling (if enabled in config)
+//  3. Parse config-check-interval flag
+//  4. Start upload controller with config probe
+//  5. Wait for:
+//     - OS signal (SIGINT/SIGTERM)
+//     - Upload controller natural stop
+//     - Context cancellation
+//  6. Gracefully shutdown all components
 func (uc *uploadController) run(ctx context.Context) error {
 	defer func() {
 		if r := recover(); r != nil {
@@ -90,9 +134,26 @@ func (uc *uploadController) run(ctx context.Context) error {
 	return nil
 }
 
-// startUpload starts the upload pipelines.
-// It runs a config probe to watch for configuration changes and applies them dynamically.
-// It returns a channel that is closed when the upload controller has fully stopped.
+// startUpload initializes and starts the upload pipeline management system.
+// It launches two concurrent goroutines:
+//  1. Config probe: monitors configuration file for changes
+//  2. Pipeline manager: starts pipelines and watches for config changes
+//
+// The method enables hot reload functionality by watching the configuration file
+// and automatically restarting pipelines when changes are detected.
+//
+// Parameters:
+//   - ctx: Context for cancellation and timeout control
+//   - probeInterval: How often to check for configuration changes (e.g., 30s)
+//
+// Returns:
+//   - chan struct{}: A channel that is closed when the upload controller has fully stopped.
+//     Callers should wait on this channel to ensure graceful shutdown.
+//
+// Example:
+//
+//	done := uc.startUpload(ctx, 30*time.Second)
+//	<-done  // Wait for upload controller to stop
 func (uc *uploadController) startUpload(ctx context.Context, probeInterval time.Duration) chan struct{} {
 	done := make(chan struct{})
 
@@ -106,10 +167,40 @@ func (uc *uploadController) startUpload(ctx context.Context, probeInterval time.
 	return done
 }
 
-// startPipelinesAndWatch starts all pipelines and watches for configuration changes.
-// When a configuration change is detected, it stops all pipelines, reloads the configuration,
-// and restarts the pipelines with the new configuration.
-// It closes the finished channel when the upload controller has fully stopped.
+// startPipelinesAndWatch manages the complete lifecycle of all configured pipelines
+// and implements the hot reload functionality.
+//
+// This method:
+//  1. Starts all enabled pipelines from the current configuration
+//  2. Monitors the configChanged channel for configuration file changes
+//  3. When a change is detected:
+//     a. Stops all running pipelines gracefully
+//     b. Reloads the configuration from disk
+//     c. Restarts all pipelines with the new configuration
+//  4. Continues monitoring until context cancellation or probe shutdown
+//
+// The method ensures graceful shutdown by:
+//   - Cancelling pipeline contexts on configuration change
+//   - Waiting for all pipelines to stop before reloading
+//   - Closing the finished channel only after all cleanup is complete
+//
+// Parameters:
+//   - ctx: Parent context for overall lifecycle control
+//   - finished: Channel to close when this method fully exits (signals completion)
+//   - configChanged: Channel that receives signals when configuration changes are detected
+//
+// Hot Reload Process:
+//  1. Config probe detects file change → sends signal on configChanged
+//  2. Cancel pipeline context → pipelines begin graceful shutdown
+//  3. Wait for pipelinesDone → ensures all pipelines stopped
+//  4. Reload configuration from disk
+//  5. Create new pipeline context
+//  6. Start all pipelines with new configuration
+//  7. Continue monitoring for next change
+//
+// Context Cancellation:
+//   - If ctx is cancelled: stops monitoring, triggers cleanup via defer
+//   - If configChanged is closed: probe stopped, triggers cleanup via defer
 func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, finished chan struct{}, configChanged chan struct{}) {
 	var ctxPipeline context.Context
 	var cancelPipelineCtx context.CancelFunc
@@ -171,6 +262,38 @@ func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, finished
 	}
 }
 
+// startPipelines initializes and starts all enabled pipelines from the current configuration.
+// Each pipeline runs in its own goroutine, processing files independently.
+//
+// For each enabled pipeline, this method:
+//  1. Logs pipeline configuration details
+//  2. Creates a Scanner to monitor directories for marker files
+//  3. Prepares Processors with configured storage backends
+//  4. Launches the pipeline in a separate goroutine
+//
+// The method uses a WaitGroup to track all pipeline goroutines and ensures proper cleanup.
+// If any pipeline fails during initialization or execution, all pipelines are cancelled.
+//
+// Parameters:
+//   - ctx: Context for pipeline lifecycle control (cancelled on shutdown or error)
+//   - cancelCtx: Function to cancel all pipelines (called on error or no pipelines started)
+//
+// Returns:
+//   - chan struct{}: Channel that is closed when all pipelines have stopped
+//   - bool: true if at least one pipeline was started successfully, false otherwise
+//
+// Error Handling:
+//   - If scanner creation fails: cancels all pipelines, returns (done, false)
+//   - If processor preparation fails: cancels all pipelines, returns (done, false)
+//   - If no pipelines are enabled: cancels context, returns (done, false)
+//   - If a running pipeline errors: cancels all other pipelines via cancelCtx
+//
+// The returned channel (done) is always closed via defer, making it safe to wait on
+// regardless of success or failure paths.
+//
+// Example Configuration Check:
+//
+//	If pipeline.Enabled == false, the pipeline is skipped with a warning log
 func (uc *uploadController) startPipelines(ctx context.Context, cancelCtx context.CancelFunc) (chan struct{}, bool) {
 	var wg sync.WaitGroup
 	done := make(chan struct{})
@@ -250,6 +373,39 @@ func (uc *uploadController) startPipelines(ctx context.Context, cancelCtx contex
 	return done, true
 }
 
+// prepareProcessors creates and initializes all processors for a given pipeline.
+// Each processor is configured with enabled storage backends (S3, GCS, Local Directory).
+//
+// The method creates maxProcessors instances, where each processor can upload to
+// multiple storage backends in parallel. The number of processors determines the
+// level of parallelism for marker file processing.
+//
+// For each processor instance:
+//  1. Initializes enabled storage backends:
+//     - LocalDir: Local directory storage (if enabled)
+//     - S3: AWS S3 or S3-compatible storage (if enabled)
+//     - GCS: Google Cloud Storage via S3 compatibility (if enabled)
+//  2. Creates a Processor with the configured storage handlers
+//  3. Each processor gets a unique ID: "processor-{index}-{pipeline-name}"
+//
+// Storage Backend Initialization:
+//   - Uses pipeline.Scanner.Directory as the root directory for all storages
+//   - Applies retry configuration from pipeline.Processor.Retry
+//   - Each storage handler gets a unique ID for logging
+//
+// Parameters:
+//   - pc: Pipeline configuration containing processor and storage settings
+//
+// Returns:
+//   - []core.Processor: Slice of initialized processors ready to process marker files
+//   - error: Any error encountered during storage or processor initialization
+//
+// Example:
+//
+//	If maxProcessors = 4 and S3 is enabled:
+//	  - Creates 4 processor instances
+//	  - Each processor has its own S3 storage handler
+//	  - All 4 processors can upload to S3 in parallel
 func (uc *uploadController) prepareProcessors(pc *config.PipelineConfig) ([]core.Processor, error) {
 	// initialize processors
 	var processors []core.Processor
@@ -297,6 +453,48 @@ func (uc *uploadController) prepareProcessors(pc *config.PipelineConfig) ([]core
 	return processors, nil
 }
 
+// startPipeline runs a single pipeline's processing loop.
+// This is the main execution loop for a pipeline that continuously:
+//  1. Scans for marker files
+//  2. Processes found markers in parallel
+//  3. Waits for the configured interval
+//  4. Repeats until context cancellation or error
+//
+// Processing Flow:
+//  1. Scanner finds marker files and sends them to a channel
+//  2. For each marker file, N processors run in parallel (maxProcessors)
+//  3. Each processor uses file matchers to find related files
+//  4. Related files are uploaded to all enabled storage backends
+//  5. All processors complete before starting next scan cycle
+//
+// The method creates a shared error channel for all processors to report errors.
+// The channel is closed only after all processors complete, ensuring proper synchronization.
+//
+// Parameters:
+//   - ctx: Context for pipeline lifecycle control (cancellation stops the loop)
+//   - cfg: Pipeline configuration (name, scanner settings, stop behavior)
+//   - scanner: Scanner instance that finds marker files
+//   - processors: Slice of processor instances that handle marker files in parallel
+//
+// Returns:
+//   - error: Returns error if:
+//   - Scanner interval parsing fails
+//   - Pipeline encounters error and stopOnError is true
+//   - Context is cancelled (returns nil for graceful shutdown)
+//
+// Error Handling:
+//   - If stopOnError is true: returns error immediately, pipeline stops
+//   - If stopOnError is false: logs error, continues processing
+//   - All errors are collected from the error channel
+//
+// Poll Behavior:
+//   - If flagPoll is true: continuous processing with interval delays
+//   - If flagPoll is false: processes once and exits (one-time batch mode)
+//
+// Context Cancellation:
+//   - Checked at the beginning of each loop iteration
+//   - Returns nil for clean shutdown
+//   - Processors also receive the context and stop gracefully
 func (uc *uploadController) startPipeline(ctx context.Context, cfg *config.PipelineConfig,
 	scanner core.Scanner, processors []core.Processor) error {
 

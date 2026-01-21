@@ -1,0 +1,359 @@
+# Configuration Guide
+
+## Overview
+Solo Cheetah uses a YAML configuration file to define pipelines, scanners, processors, and storage backends. This guide explains all configuration options and best practices.
+
+**⚠️ Important: Pattern Field**
+The `pattern` field in scanner configuration requires a **file extension** (e.g., `.log`, `.csv`, `.rcd_sig`), NOT glob patterns like `*.log`. Using glob patterns will result in an error.
+
+## Quick Start
+
+### Basic Configuration
+```yaml
+pipelines:
+  - name: my-pipeline
+    enabled: true
+    description: Upload log files to S3
+    scanner:
+      directory: /data/logs
+      pattern: ".log"
+      interval: 30s
+      batch_size: 100
+    processor:
+      max_processors: 4
+      flush_delay: 5s
+      stop_on_error: false
+      fileMatcherConfigs:
+        - matcherType: basic
+          patterns: [".log"]
+      storage:
+        s3:
+          enabled: true
+          bucket: my-bucket
+          region: us-east-1
+```
+
+## Configuration Structure
+
+### Pipelines
+A pipeline defines a complete data flow from scanning to storage.
+
+```yaml
+pipelines:
+  - name: string              # Pipeline identifier (required)
+    enabled: boolean          # Enable/disable pipeline (default: true)
+    description: string       # Human-readable description
+    stop_on_error: boolean    # Stop pipeline on first error (default: false)
+    scanner:                  # File scanning configuration
+      # ... see Scanner section
+    processor:                # File processing configuration
+      # ... see Processor section
+```
+
+#### Pipeline Properties
+- **name**: Unique identifier for the pipeline (used in logs)
+- **enabled**: Set to `false` to disable without removing configuration
+- **description**: Helps document pipeline purpose
+- **stop_on_error**: If `true`, pipeline stops on first error; if `false`, continues processing
+
+### Scanner Configuration
+Scans directories for files matching patterns.
+
+```yaml
+scanner:
+  directory: string           # Root directory to scan (required)
+  pattern: string            # File extension to match (required, e.g., ".log", ".csv")
+  interval: duration         # Scan interval (e.g., "30s", "1m")
+  batch_size: integer        # Files per batch (default: 100)
+```
+
+#### Scanner Properties
+- **directory**: Absolute or relative path to scan
+- **pattern**: File extension to match (e.g., `".log"`, `".csv"`, `".rcd_sig"`)
+  - **Note**: Use file extensions like `.log`, NOT glob patterns like `*.log`
+- **interval**: How often to scan (supports: `10s`, `30s`, `1m`, `5m`, etc.)
+- **batch_size**: Number of files to process in parallel
+
+#### Scanner Examples
+```yaml
+# Scan every 30 seconds for .log files
+scanner:
+  directory: /var/log/app
+  pattern: ".log"
+  interval: 30s
+  batch_size: 50
+
+# Scan for CSV files
+scanner:
+  directory: /data/exports
+  pattern: ".csv"
+  interval: 1m
+  batch_size: 100
+
+# Scan with marker file pattern
+scanner:
+  directory: /stream/data
+  pattern: ".rcd_sig"
+  interval: 10s
+  batch_size: 200
+```
+
+### Processor Configuration
+Processes scanned files and sends to storage.
+
+```yaml
+processor:
+  max_processors: integer          # Number of parallel processors (default: 4)
+  flush_delay: duration           # Delay before processing (default: 5s)
+  fileMatcherConfigs:             # File matching rules
+    - matcherType: string         # Matcher type: basic, glob, sequential
+      patterns: [string]          # Patterns to match
+  retry:                          # Retry configuration
+    max_attempts: integer         # Max retry attempts (default: 3)
+    initial_delay: duration       # Initial retry delay (default: 1s)
+    max_delay: duration          # Max retry delay (default: 30s)
+    multiplier: float            # Backoff multiplier (default: 2.0)
+  storage:                        # Storage backends
+    # ... see Storage section
+```
+
+#### Processor Properties
+- **max_processors**: Number of concurrent file processors (1-32 recommended)
+- **flush_delay**: Wait time before processing to ensure file is complete
+- **fileMatcherConfigs**: Rules for matching related files
+
+#### File Matcher Types
+
+File matchers are used by the processor to find files related to each marker file.
+
+**1. Basic Matcher**
+Matches files with the same base name but different extensions.
+
+```yaml
+fileMatcherConfigs:
+  - matcherType: basic
+    patterns: [".rcd.gz", ".rcd_sig"]
+```
+
+**How it works:**
+- For marker file: `2024-01-01_12-00-00.rcd_sig`
+- Finds files: `2024-01-01_12-00-00.rcd.gz`, `2024-01-01_12-00-00.rcd_sig`
+- Only finds files that exist in the same directory
+
+**2. Sequential Matcher**
+Matches sequentially numbered files with digit placeholders.
+
+```yaml
+fileMatcherConfigs:
+  - matcherType: sequential
+    patterns: ["sidecar/{{.markerName}}_##.rcd.gz"]
+```
+
+**How it works:**
+- `{{.markerName}}` = marker filename without extension
+- `#` = single digit (1-9)
+- `##` = two digits with zero padding (01-99)
+- `###` = three digits with zero padding (001-999)
+
+**Example:**
+- For marker file: `2024-01-01_12-00-00.rcd_sig`
+- With pattern: `sidecar/{{.markerName}}_##.rcd.gz`
+- Finds:
+  - `sidecar/2024-01-01_12-00-00_01.rcd.gz`
+  - `sidecar/2024-01-01_12-00-00_02.rcd.gz`
+  - `sidecar/2024-01-01_12-00-00_03.rcd.gz`
+  - ...
+- **Stops at first missing file** (e.g., if `_05.rcd.gz` doesn't exist, won't check for `_06.rcd.gz`)
+- Always starts from 1
+
+**Multiple Matchers:**
+You can configure multiple matchers that run independently:
+```yaml
+fileMatcherConfigs:
+  - matcherType: basic
+    patterns: [".rcd.gz", ".rcd_sig"]
+  - matcherType: sequential
+    patterns: ["sidecar/{{.markerName}}_##.rcd.gz"]
+```
+This will find both the basic files AND the sequential sidecar files.
+
+### Storage Configuration
+Define where files are uploaded.
+
+#### Local Directory Storage
+```yaml
+storage:
+  local_dir:
+    enabled: true
+    path: /backup/data        # Destination directory
+    mode: 0755               # Directory permissions (octal)
+```
+
+#### Amazon S3 Storage
+```yaml
+storage:
+  s3:
+    enabled: true
+    bucket: my-bucket         # S3 bucket name
+    region: us-east-1        # AWS region
+    prefix: logs/            # Optional key prefix
+    endpoint: ""             # Optional custom endpoint
+    force_path_style: false  # Use path-style URLs
+```
+
+**S3 Authentication**:
+- Uses environment variables for credentials
+- Set: `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_ENDPOINT`
+- Or configure in the config file with `accessKey` and `secretKey` fields
+
+#### Google Cloud Storage (GCS)
+```yaml
+storage:
+  gcs:
+    enabled: true
+    bucket: my-gcs-bucket
+    prefix: data/
+    credentials_file: /path/to/service-account.json
+```
+
+**GCS Authentication**:
+- Provide service account JSON file
+- Or use application default credentials
+
+### Multiple Pipelines
+Run multiple pipelines simultaneously.
+
+```yaml
+pipelines:
+  # Pipeline 1: Log files to S3
+  - name: logs-to-s3
+    enabled: true
+    scanner:
+      directory: /var/log
+      pattern: ".log"
+      interval: 1m
+      batch_size: 50
+    processor:
+      max_processors: 2
+      storage:
+        s3:
+          enabled: true
+          bucket: logs-bucket
+
+  # Pipeline 2: Data files to GCS
+  - name: data-to-gcs
+    enabled: true
+    scanner:
+      directory: /data/exports
+      pattern: ".csv"
+      interval: 5m
+      batch_size: 100
+    processor:
+      max_processors: 4
+      storage:
+        gcs:
+          enabled: true
+          bucket: data-bucket
+
+  # Pipeline 3: Disabled for maintenance
+  - name: backup-pipeline
+    enabled: false
+    # ... configuration preserved
+```
+
+## Best Practices
+
+### Performance Tuning
+- **max_processors**: Set to number of CPU cores for I/O-bound workloads
+- **batch_size**: Larger batches for many small files, smaller for large files
+- **interval**: Balance responsiveness vs. system load
+
+### Resource Management
+- Start with conservative settings (low processors, longer intervals)
+- Monitor system resources and adjust
+- Use `enabled: false` to disable pipelines without losing configuration
+
+### Error Handling
+- Set `stop_on_error: false` for production reliability
+- Enable retries for transient failures
+- Monitor logs for error patterns
+
+### Security
+- Store credentials in environment variables, not config files
+- Use IAM roles when running in cloud environments
+- Set appropriate directory permissions
+
+## Environment Variables
+
+```bash
+# S3 Storage
+export S3_ACCESS_KEY=your_key
+export S3_SECRET_KEY=your_secret
+export S3_ENDPOINT=s3.amazonaws.com  # Optional
+
+# Google Cloud Storage
+export GOOGLE_APPLICATION_CREDENTIALS=/path/to/service-account.json
+
+# Application settings
+export CONFIG_PATH=/etc/cheetah/config.yaml
+```
+
+## Configuration Hot Reload
+
+Changes to the configuration file are automatically detected and applied without restart. See [CONFIG_CHECK_INTERVAL.md](./CONFIG_CHECK_INTERVAL.md) for details.
+
+### What Can Be Reloaded?
+✅ Pipeline settings (enabled, intervals, batch sizes)  
+✅ Storage configuration (buckets, paths, credentials)  
+✅ Processor settings (max processors, matchers)  
+✅ Scanner patterns and directories  
+
+### What Requires Restart?
+- Command-line flags
+- Log configuration
+- Profiling settings
+
+## Validation
+
+Use the built-in validation before deploying:
+```bash
+# Dry run to validate configuration
+cheetah upload --config config.yaml --help
+
+# Check configuration syntax
+yamllint config.yaml
+```
+
+## Troubleshooting
+
+### Pipeline Not Starting
+- Check `enabled: true` is set
+- Verify directory paths exist and are readable
+- Check logs for initialization errors
+
+### Files Not Being Processed
+- Verify pattern matches your files
+- Check scanner directory permissions
+- Ensure interval is appropriate
+- Review file matcher configuration
+
+### Storage Upload Failures
+- Verify credentials are correct
+- Check network connectivity
+- Review bucket/path permissions
+- Check retry configuration
+
+## Examples
+
+See the `examples/` directory for complete configuration examples:
+- `simple-s3.yaml` - Basic S3 upload
+- `multi-storage.yaml` - Multiple storage backends
+- `advanced-matchers.yaml` - Complex file matching
+- `production.yaml` - Production-ready configuration
+
+## Related Documentation
+- [CONFIG_CHECK_INTERVAL.md](./CONFIG_CHECK_INTERVAL.md) - Hot reload settings
+- [COMMAND_LINE_OPTIONS.md](./COMMAND_LINE_OPTIONS.md) - CLI flags
+- [GETTING_STARTED.md](./GETTING_STARTED.md) - Quick start guide
+- [TROUBLESHOOTING.md](./TROUBLESHOOTING.md) - Common issues and solutions
+

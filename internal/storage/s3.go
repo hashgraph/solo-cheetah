@@ -3,14 +3,15 @@ package storage
 import (
 	"context"
 	"fmt"
+	"os"
+	"time"
+
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/internal/core"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
-	"os"
-	"time"
 )
 
 type s3Handler struct {
@@ -304,12 +305,83 @@ func newS3Handler(id string, storageType string, bucketConfig config.BucketConfi
 	return s3, nil
 }
 
-// NewS3 creates a new S3 storage handler.
+// NewS3 creates a new S3 storage handler for AWS S3 or S3-compatible storage services.
+//
+// The handler supports:
+//   - AWS S3
+//   - MinIO
+//   - Wasabi
+//   - DigitalOcean Spaces
+//   - Any S3-compatible object storage
+//
+// The handler automatically:
+//   - Resolves credentials from environment variables (S3_ACCESS_KEY, S3_SECRET_KEY)
+//   - Creates buckets if they don't exist
+//   - Implements retry logic with exponential backoff
+//   - Maintains relative path structure from rootDir
+//
+// Parameters:
+//   - id: Unique identifier for this storage handler (used for logging)
+//   - bucketConfig: S3 bucket configuration (bucket name, region, endpoint, credentials, prefix)
+//   - retryConfig: Retry configuration (max attempts, delays, backoff multiplier)
+//   - rootDir: Root directory for calculating relative paths of files to upload
+//
+// Returns:
+//   - core.Storage: Initialized S3 storage handler ready to upload files
+//   - error: Any error encountered during initialization (e.g., invalid credentials)
+//
+// Environment Variables:
+//   - S3_ACCESS_KEY: Access key ID (if bucketConfig.AccessKey references it)
+//   - S3_SECRET_KEY: Secret access key (if bucketConfig.SecretKey references it)
+//   - S3_ENDPOINT: Custom endpoint URL (if bucketConfig.Endpoint references it)
+//
+// Example:
+//
+//	s3Handler, err := NewS3("s3-1", bucketConfig, retryConfig, "/data/streams")
+//	if err != nil {
+//	    return err
+//	}
 func NewS3(id string, bucketConfig config.BucketConfig, retryConfig config.RetryConfig, rootDir string) (core.Storage, error) {
 	return newS3Handler(id, TypeS3, bucketConfig, retryConfig, rootDir)
 }
 
-// NewGCSWithS3 creates a new GCS storage handler using the S3-compatible API.
+// NewGCSWithS3 creates a new Google Cloud Storage (GCS) handler using the S3-compatible API.
+//
+// GCS provides S3-compatible access through the interoperability API, allowing the use of
+// S3 SDKs and tools with GCS buckets. This function creates a handler configured specifically
+// for GCS endpoints.
+//
+// Requirements:
+//   - GCS bucket with S3-compatible access enabled
+//   - HMAC keys generated for the service account
+//   - GCS endpoint: storage.googleapis.com
+//
+// The handler automatically:
+//   - Resolves HMAC credentials from environment variables (GCS_ACCESS_KEY, GCS_SECRET_KEY)
+//   - Creates buckets if they don't exist
+//   - Implements retry logic with exponential backoff
+//   - Maintains relative path structure from rootDir
+//
+// Parameters:
+//   - id: Unique identifier for this storage handler (used for logging)
+//   - bucketConfig: GCS bucket configuration (bucket name, region, endpoint, HMAC keys, prefix)
+//   - retryConfig: Retry configuration (max attempts, delays, backoff multiplier)
+//   - rootDir: Root directory for calculating relative paths of files to upload
+//
+// Returns:
+//   - core.Storage: Initialized GCS storage handler ready to upload files
+//   - error: Any error encountered during initialization (e.g., invalid HMAC keys)
+//
+// Environment Variables:
+//   - GCS_ACCESS_KEY: HMAC access key (if bucketConfig.AccessKey references it)
+//   - GCS_SECRET_KEY: HMAC secret (if bucketConfig.SecretKey references it)
+//
+// Example:
+//
+//	gcsHandler, err := NewGCSWithS3("gcs-1", bucketConfig, retryConfig, "/data/streams")
+//	if err != nil {
+//	    return err
+//	}
 func NewGCSWithS3(id string, bucketConfig config.BucketConfig, retryConfig config.RetryConfig, rootDir string) (core.Storage, error) {
 	return newS3Handler(id, TypeGCS, bucketConfig, retryConfig, rootDir)
 }

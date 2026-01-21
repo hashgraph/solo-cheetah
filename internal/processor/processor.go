@@ -3,16 +3,17 @@ package processor
 import (
 	"context"
 	"fmt"
-	"golang.hedera.com/solo-cheetah/internal/config"
-	"golang.hedera.com/solo-cheetah/internal/core"
-	"golang.hedera.com/solo-cheetah/internal/matcher"
-	"golang.hedera.com/solo-cheetah/pkg/fsx"
-	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"math/rand"
 	"os"
 	"sort"
 	"sync"
 	"time"
+
+	"golang.hedera.com/solo-cheetah/internal/config"
+	"golang.hedera.com/solo-cheetah/internal/core"
+	"golang.hedera.com/solo-cheetah/internal/matcher"
+	"golang.hedera.com/solo-cheetah/pkg/fsx"
+	"golang.hedera.com/solo-cheetah/pkg/logx"
 )
 
 // DefaultDelayBeforeUpload is the default delay before uploading files to allow flushing data files.
@@ -158,7 +159,6 @@ func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker core.
 	}
 }
 
-// upload handles the parallel uploading of files to the configured storage handlers.
 // It receives files from the scanner through the input channel and processes them using goroutines
 // to upload to multiple storage handlers concurrently. The method ensures that the results of the
 // upload operations are sent through the returned channel.
@@ -430,6 +430,38 @@ func (p *processor) prepareRemovalCandidates(resp core.ProcessorResult) []string
 	return removalCandidates
 }
 
+// NewProcessor creates and initializes a new processor instance with the given configuration.
+// A processor is responsible for handling marker files, finding related files using file matchers,
+// and uploading them to configured storage backends.
+//
+// The processor is configured with:
+//   - Flush delay: Time to wait before processing files (allows file system to flush)
+//   - Backoff delay: Time to wait before processing next marker after an error
+//   - Marker check configuration: How to verify marker files are ready for processing
+//   - File matchers: Rules for finding files related to each marker
+//
+// Parameters:
+//   - id: Unique identifier for this processor instance (used for logging)
+//   - storages: Slice of storage backends where files will be uploaded
+//   - pc: Processor configuration containing delays, matchers, and marker check settings
+//
+// Returns:
+//   - core.Processor: Initialized processor ready to process marker files
+//   - error: Any error encountered during initialization (e.g., invalid duration format)
+//
+// Configuration Defaults:
+//   - flushDelay: DefaultDelayBeforeUpload (150ms) if not specified
+//   - backoffDelay: DefaultDelayBeforeUpload (150ms) if not specified
+//   - markerCheckConfig.checkInterval: DefaultMarkerFileCheckInterval (100ms)
+//   - markerCheckConfig.maxAttempts: DefaultMarkerFileCheckMaxAttempts (3)
+//   - markerCheckConfig.minSize: DefaultMarkerFileCheckMinSize (0 bytes)
+//
+// Example:
+//
+//	processor, err := NewProcessor("processor-1", storageHandlers, processorConfig)
+//	if err != nil {
+//	    return err
+//	}
 func NewProcessor(id string, storages []core.Storage, pc *config.ProcessorConfig) (core.Processor, error) {
 	flushDelay := DefaultDelayBeforeUpload
 	var err error
