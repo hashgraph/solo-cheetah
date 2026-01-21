@@ -33,7 +33,7 @@ func init() {
 	cobra.OnInitialize(initConfig)
 
 	rootCmd.PersistentFlags().StringVarP(&flagConfig, "config", "c", "", "config file path")
-	rootCmd.PersistentFlags().BoolVarP(&flagPoll, "poll", "", true, "keep polling for marker files and do not exit")
+	rootCmd.PersistentFlags().BoolVarP(&flagPoll, "poll", "", true, "continuously poll for marker files")
 	rootCmd.PersistentFlags().StringVarP(&flagConfigCheckInterval, "config-check-interval", "", "30s", "interval for checking configuration changes (e.g., 30s, 1m, 5m)")
 
 	// make flags mandatory

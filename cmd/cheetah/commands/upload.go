@@ -114,6 +114,10 @@ func (uc *uploadController) run(ctx context.Context) error {
 		return fmt.Errorf("invalid config-check-interval '%s': %w", flagConfigCheckInterval, err)
 	}
 
+	if configCheckInterval <= 0 {
+		return fmt.Errorf("config-check-interval must be positive, got: %v", configCheckInterval)
+	}
+
 	done := uc.startUpload(ctx, configCheckInterval)
 
 	// Handle OS signals for graceful shutdown

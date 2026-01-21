@@ -159,7 +159,7 @@ func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker core.
 	}
 }
 
-// It receives files from the scanner through the input channel and processes them using goroutines
+// upload receives files from the scanner through the input channel and processes them using goroutines
 // to upload to multiple storage handlers concurrently. The method ensures that the results of the
 // upload operations are sent through the returned channel.
 //
