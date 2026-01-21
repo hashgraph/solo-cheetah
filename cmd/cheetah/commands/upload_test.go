@@ -378,50 +378,12 @@ pipelines:
 }
 
 func TestUploadRunner_StartPipelines(t *testing.T) {
-	initTest(t, "Debug")
+	initTest(t, "debug")
 
 	setupTestConfig := func(t *testing.T) string {
 		tmpDir := t.TempDir()
 		configFile := filepath.Join(tmpDir, "config.yaml")
-		configContent := []byte(`
-pipelines:
-  - name: test-pipeline-1
-    enabled: true
-    description: Test pipeline 1
-    scanner:
-      directory: ` + tmpDir + `
-      pattern: ".txt"
-      interval: 1s
-      batch_size: 10
-    processor:
-      max_processors: 1
-      flush_delay: 1s
-      storage:
-        local_dir:
-          enabled: false
-        s3:
-          enabled: false
-        gcs:
-          enabled: false
-  - name: test-pipeline-2
-    enabled: false
-    description: Test pipeline 2 (disabled)
-    scanner:
-      directory: ` + tmpDir + `
-      pattern: "*.csv"
-      interval: 1s
-      batch_size: 10
-    processor:
-      max_processors: 1
-      flush_delay: 1s
-      storage:
-        local_dir:
-          enabled: false
-        s3:
-          enabled: false
-        gcs:
-          enabled: false
-`)
+		configContent := prepareTestConfig(tmpDir)
 		require.NoError(t, os.WriteFile(configFile, configContent, 0644))
 		return configFile
 	}
@@ -430,11 +392,15 @@ pipelines:
 		configFile := setupTestConfig(t)
 		flagConfig = configFile
 
+		err := config.Initialize(configFile)
+		require.NoError(t, err)
+		pipelines := config.Get().Pipelines
+
 		runner := newUploadController()
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		pipelineDone, started := runner.startPipelines(ctx, cancel)
+		pipelineDone, started := runner.startPipelines(ctx, cancel, pipelines)
 		require.True(t, started, "Expected pipelines to start")
 
 		// Let pipelines run briefly
@@ -461,7 +427,7 @@ pipelines:
     description: Disabled pipeline
     scanner:
       directory: ` + tmpDir + `
-      pattern: "*.txt"
+      pattern: ".txt"
       interval: 1s
       batch_size: 10
     processor:
@@ -478,11 +444,15 @@ pipelines:
 		require.NoError(t, os.WriteFile(configFile, configContent, 0644))
 		flagConfig = configFile
 
+		err := config.Initialize(configFile)
+		require.NoError(t, err)
+		pipelines := config.Get().Pipelines
+
 		runner := newUploadController()
 		ctx := context.Background()
 		stopFunc := func() {}
 
-		pipelineDone, started := runner.startPipelines(ctx, stopFunc)
+		pipelineDone, started := runner.startPipelines(ctx, stopFunc, pipelines)
 		require.False(t, started, "Expected no pipelines to start")
 
 		// Should close immediately
@@ -523,12 +493,16 @@ pipelines:
 		require.NoError(t, os.WriteFile(configFile, configContent, 0644))
 		flagConfig = configFile
 
+		err := config.Initialize(configFile)
+		require.NoError(t, err)
+		pipelines := config.Get().Pipelines
+
 		runner := newUploadController()
 		ctx := context.Background()
 		stopCalled := false
 		stopFunc := func() { stopCalled = true }
 
-		done, started := runner.startPipelines(ctx, stopFunc)
+		done, started := runner.startPipelines(ctx, stopFunc, pipelines)
 		require.False(t, started, "Expected pipelines to fail to start")
 
 		// Should close done channel even on error
@@ -544,11 +518,15 @@ pipelines:
 		configFile := setupTestConfig(t)
 		flagConfig = configFile
 
+		err := config.Initialize(configFile)
+		require.NoError(t, err)
+		pipelines := config.Get().Pipelines
+
 		runner := newUploadController()
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		pipelineDone, started := runner.startPipelines(ctx, cancel)
+		pipelineDone, started := runner.startPipelines(ctx, cancel, pipelines)
 		require.True(t, started, "Expected pipelines to start")
 
 		// Let pipelines run
@@ -644,7 +622,7 @@ pipelines:
     description: Disabled pipeline
     scanner:
       directory: ` + tmpDir + `
-      pattern: "*.txt"
+      pattern: ".txt"
       interval: 1s
       batch_size: 10
     processor:

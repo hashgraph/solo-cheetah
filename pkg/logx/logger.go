@@ -8,12 +8,16 @@ import (
 	"log"
 	"os"
 	"path"
+	"sync"
 	"time"
 )
 
-var logger zerolog.Logger
-var startTime time.Time
-var pid = os.Getpid()
+var (
+	logger    zerolog.Logger
+	loggerMux sync.RWMutex // protects logger initialization and access
+	startTime time.Time
+	pid       = os.Getpid()
+)
 
 // LoggingConfig holds the configuration for logging.
 type LoggingConfig struct {
@@ -46,6 +50,9 @@ func init() {
 }
 
 func Initialize(cfg *LoggingConfig) error {
+	loggerMux.Lock()
+	defer loggerMux.Unlock()
+
 	l, err := zerolog.ParseLevel(cfg.Level)
 	if err != nil {
 		return err
@@ -81,6 +88,8 @@ func Initialize(cfg *LoggingConfig) error {
 }
 
 func As() *zerolog.Logger {
+	loggerMux.RLock()
+	defer loggerMux.RUnlock()
 	return &logger
 }
 

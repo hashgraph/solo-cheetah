@@ -178,13 +178,17 @@ func Initialize(path string) error {
 		return fmt.Errorf("failed to stat config file: %w", err)
 	}
 
-	// store config file path, last mod time, and hash
-	config.Path = path
-	config.LastModTime = stat.ModTime()
-	config.Hash, err = fsx.FileSha256(path)
+	hash, err := fsx.FileSha256(path)
 	if err != nil {
 		return fmt.Errorf("failed to compute config file hash: %w", err)
 	}
+
+	// store config file path, last mod time, and hash (protected by mutex)
+	configMutex.Lock()
+	config.Path = path
+	config.LastModTime = stat.ModTime()
+	config.Hash = hash
+	configMutex.Unlock()
 
 	initializeNestedStructs()
 

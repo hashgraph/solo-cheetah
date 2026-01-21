@@ -14,7 +14,9 @@ import (
 
 func TestHasConfigChanged(t *testing.T) {
 	t.Run("returns false when file does not exist", func(t *testing.T) {
+		configMutex.Lock()
 		config.Path = "/nonexistent/file.yaml"
+		configMutex.Unlock()
 
 		changed := HasChanged()
 
@@ -27,9 +29,11 @@ func TestHasConfigChanged(t *testing.T) {
 		configFile := filepath.Join(tmpDir, "config.yaml")
 		require.NoError(t, os.WriteFile(configFile, []byte("test: value"), 0644))
 
+		configMutex.Lock()
 		config.Path = configFile
 		info, _ := os.Stat(configFile)
 		config.LastModTime = info.ModTime()
+		configMutex.Unlock()
 
 		// Wait to ensure we're past the mod time
 		time.Sleep(10 * time.Millisecond)
@@ -46,14 +50,17 @@ func TestHasConfigChanged(t *testing.T) {
 		content := []byte("test: value")
 		require.NoError(t, os.WriteFile(configFile, content, 0644))
 
-		config.Path = configFile
 		info, _ := os.Stat(configFile)
-		config.LastModTime = info.ModTime().Add(-time.Hour) // Set to past
 
 		// Get initial hash
 		hash, err := fsx.FileSha256(configFile)
 		require.NoError(t, err)
+
+		configMutex.Lock()
+		config.Path = configFile
+		config.LastModTime = info.ModTime().Add(-time.Hour) // Set to past
 		config.Hash = hash
+		configMutex.Unlock()
 
 		// Touch file to update mod time without changing content
 		now := time.Now()
@@ -63,7 +70,9 @@ func TestHasConfigChanged(t *testing.T) {
 
 		assert.False(t, changed)
 		// Verify mod time was updated
+		configMutex.Lock()
 		assert.True(t, config.LastModTime.After(info.ModTime()))
+		configMutex.Unlock()
 	})
 
 	t.Run("returns true when content changed", func(t *testing.T) {
@@ -72,10 +81,13 @@ func TestHasConfigChanged(t *testing.T) {
 		configFile := filepath.Join(tmpDir, "config.yaml")
 		require.NoError(t, os.WriteFile(configFile, []byte("test: value1"), 0644))
 
-		config.Path = configFile
 		info, _ := os.Stat(configFile)
+
+		configMutex.Lock()
+		config.Path = configFile
 		config.LastModTime = info.ModTime().Add(-time.Hour)
 		config.Hash = "old-hash"
+		configMutex.Unlock()
 
 		// Modify content
 		time.Sleep(10 * time.Millisecond)
@@ -85,7 +97,9 @@ func TestHasConfigChanged(t *testing.T) {
 
 		assert.True(t, changed)
 		// Verify hash and mod time were updated
+		configMutex.Lock()
 		assert.NotEqual(t, "old-hash", config.Hash)
+		configMutex.Unlock()
 	})
 
 	t.Run("returns false when hash computation fails", func(t *testing.T) {
@@ -94,9 +108,12 @@ func TestHasConfigChanged(t *testing.T) {
 		configFile := filepath.Join(tmpDir, "config.yaml")
 		require.NoError(t, os.WriteFile(configFile, []byte("test: value"), 0644))
 
-		config.Path = configFile
 		info, _ := os.Stat(configFile)
+
+		configMutex.Lock()
+		config.Path = configFile
 		config.LastModTime = info.ModTime().Add(-time.Hour)
+		configMutex.Unlock()
 
 		// Make file unreadable (this might not work on all systems)
 		require.NoError(t, os.Chmod(configFile, 0000))
@@ -134,10 +151,13 @@ func TestProbeConfigChanges(t *testing.T) {
 		configFile := filepath.Join(tmpDir, "config.yaml")
 		require.NoError(t, os.WriteFile(configFile, []byte("test: value1"), 0644))
 
-		config.Path = configFile
 		info, _ := os.Stat(configFile)
+
+		configMutex.Lock()
+		config.Path = configFile
 		config.LastModTime = info.ModTime()
 		config.Hash = "initial-hash"
+		configMutex.Unlock()
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -167,10 +187,13 @@ func TestProbeConfigChanges(t *testing.T) {
 		configFile := filepath.Join(tmpDir, "config.yaml")
 		require.NoError(t, os.WriteFile(configFile, []byte("test: value1"), 0644))
 
-		config.Path = configFile
 		info, _ := os.Stat(configFile)
+
+		configMutex.Lock()
+		config.Path = configFile
 		config.LastModTime = info.ModTime().Add(-time.Hour)
 		config.Hash = "old-hash"
+		configMutex.Unlock()
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -214,11 +237,14 @@ func TestProbeConfigChanges(t *testing.T) {
 		content := []byte("test: value")
 		require.NoError(t, os.WriteFile(configFile, content, 0644))
 
-		config.Path = configFile
 		info, _ := os.Stat(configFile)
-		config.LastModTime = info.ModTime()
 		hash, _ := fsx.FileSha256(configFile)
+
+		configMutex.Lock()
+		config.Path = configFile
+		config.LastModTime = info.ModTime()
 		config.Hash = hash
+		configMutex.Unlock()
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()

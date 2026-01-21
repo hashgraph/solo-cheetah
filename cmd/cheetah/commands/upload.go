@@ -223,8 +223,9 @@ func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, finished
 	}()
 
 	// start all pipelines
+	pipelines := config.Get().Pipelines
 	ctxPipeline, cancelPipelineCtx = context.WithCancel(ctx)
-	pipelinesDone, pipelineStarted = uc.startPipelines(ctxPipeline, cancelPipelineCtx)
+	pipelinesDone, pipelineStarted = uc.startPipelines(ctxPipeline, cancelPipelineCtx, pipelines)
 	if !pipelineStarted {
 		return
 	}
@@ -257,7 +258,7 @@ func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, finished
 
 			// restart all pipelines with new configuration
 			ctxPipeline, cancelPipelineCtx = context.WithCancel(ctx)
-			pipelinesDone, pipelineStarted = uc.startPipelines(ctxPipeline, cancelPipelineCtx)
+			pipelinesDone, pipelineStarted = uc.startPipelines(ctxPipeline, cancelPipelineCtx, pipelines)
 			if !pipelineStarted {
 				logx.As().Error().Msg("Failed to start pipelines, exiting upload controller")
 				return // exit if no pipelines started, defer will close the finished channel
@@ -299,27 +300,38 @@ func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, finished
 // Example Configuration Check:
 //
 //	If pipeline.Enabled == false, the pipeline is skipped with a warning log
-func (uc *uploadController) startPipelines(ctx context.Context, cancelCtx context.CancelFunc) (chan struct{}, bool) {
+func (uc *uploadController) startPipelines(ctx context.Context, cancelCtx context.CancelFunc, pipelines []*config.PipelineConfig) (chan struct{}, bool) {
 	var wg sync.WaitGroup
 	done := make(chan struct{})
 	totalStarted := 0
 	var pipelineIds []string
 
-	defer func() {
+	// Start goroutine that waits for all pipelines to complete
+	// We'll pass the values through a channel to avoid race conditions
+	type pipelineInfo struct {
+		total int
+		ids   []string
+	}
+	infoCh := make(chan pipelineInfo, 1)
+
+	go func() {
 		// Wait for all pipelines to finish
 		wg.Wait()
 
+		// Receive pipeline info from main goroutine
+		info := <-infoCh
+
 		// Log total execution time if any pipelines were started
-		if totalStarted > 0 {
-			logx.As().Info().Int("total", totalStarted).
-				Strs("pipelines", pipelineIds).
+		if info.total > 0 {
+			logx.As().Info().Int("total", info.total).
+				Strs("pipelines", info.ids).
 				Str("total_time", logx.ExecutionTime()).Msg("All pipelines have stopped")
 		}
 
 		close(done) // Always close done, regardless of error path
 	}()
 
-	for _, pipeline := range config.Get().Pipelines {
+	for _, pipeline := range pipelines {
 		if !pipeline.Enabled {
 			logx.As().Warn().Str("pipeline", pipeline.Name).Msg("Pipeline disabled")
 			continue
@@ -356,17 +368,25 @@ func (uc *uploadController) startPipelines(ctx context.Context, cancelCtx contex
 		}
 
 		// Start pipeline in a separate goroutine
+		// Pass pipeline config by value to avoid race conditions with config reloads
 		wg.Add(1)
-		go func(p *config.PipelineConfig, s core.Scanner, ps []core.Processor) {
+		go func(c context.Context, p config.PipelineConfig, s core.Scanner, ps []core.Processor) {
 			defer wg.Done()
-			err = uc.startPipeline(ctx, p, s, ps)
-			if err != nil {
-				logx.As().Error().Stack().Err(err).Msg("Stopping all pipelines because of error")
+			// Use local error variable to avoid race condition with other goroutines
+			pipelineErr := uc.startPipeline(c, &p, s, ps)
+			if pipelineErr != nil {
+				logx.As().Error().Stack().Err(pipelineErr).Msg("Stopping all pipelines because of error")
 				cancelCtx() // cancel all pipelines if one fails
 			}
-		}(pipeline, sc, pc)
+		}(ctx, *pipeline, sc, pc)
 		totalStarted++
 		pipelineIds = append(pipelineIds, pipeline.Name)
+	}
+
+	// Send pipeline info to the waiting goroutine (safe now that loop is done)
+	infoCh <- pipelineInfo{
+		total: totalStarted,
+		ids:   pipelineIds,
 	}
 
 	if totalStarted == 0 {
