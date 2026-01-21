@@ -5,12 +5,18 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/viper"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"golang.hedera.com/solo-cheetah/pkg/sniff"
+)
+
+var (
+	// configMutex protects concurrent access to config.Hash and config.LastModTime
+	configMutex sync.RWMutex
 )
 
 // Config holds the global configuration for the application.
@@ -303,6 +309,9 @@ func Get() Config {
 }
 
 func Set(c *Config) error {
+	configMutex.Lock()
+	defer configMutex.Unlock()
+
 	config = *c
 	initializeNestedStructs()
 

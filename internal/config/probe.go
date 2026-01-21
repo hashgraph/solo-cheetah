@@ -37,6 +37,7 @@ func ProbeChanges(ctx context.Context, delay time.Duration, ch chan struct{}) {
 }
 
 // HasChanged checks if the configuration file has changed based on its modification time and hash.
+// This function is concurrency-safe and can be called from multiple goroutines.
 func HasChanged() bool {
 	info, err := os.Stat(config.Path)
 	if err != nil {
@@ -48,6 +49,9 @@ func HasChanged() bool {
 		logx.As().Warn().Str("path", config.Path).Err(err).Msg("Failed to compute config file hash")
 		return false
 	}
+
+	configMutex.Lock()
+	defer configMutex.Unlock()
 
 	modTime := info.ModTime()
 	if modTime.After(config.LastModTime) {
