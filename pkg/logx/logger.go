@@ -1,20 +1,20 @@
 package logx
 
 import (
-	"github.com/rs/zerolog"
-	"github.com/rs/zerolog/pkgerrors"
-	"gopkg.in/natefinch/lumberjack.v2"
 	"io"
-	"log"
 	"os"
 	"path"
 	"sync"
 	"time"
+
+	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/pkgerrors"
+	"gopkg.in/natefinch/lumberjack.v2"
 )
 
 var (
 	logger    zerolog.Logger
-	loggerMux sync.RWMutex // protects logger initialization and access
+	loggerMux sync.RWMutex // protects logger re-initialization
 	startTime time.Time
 	pid       = os.Getpid()
 )
@@ -43,16 +43,20 @@ type LoggingConfig struct {
 
 func init() {
 	StartTimer()
-	err := Initialize(&LoggingConfig{ConsoleLogging: true})
-	if err != nil {
-		log.Fatalf("failed to initialize logging: %v", err)
-	}
+	_ = initializeLogger(&LoggingConfig{ConsoleLogging: true})
 }
 
+// Initialize configures the logger with custom settings.
+// Can be called to reconfigure the logger (e.g., in tests).
 func Initialize(cfg *LoggingConfig) error {
 	loggerMux.Lock()
 	defer loggerMux.Unlock()
+	return initializeLogger(cfg)
+}
 
+// initializeLogger is the internal initialization function
+// Must be called with loggerMux held or via initOnce
+func initializeLogger(cfg *LoggingConfig) error {
 	l, err := zerolog.ParseLevel(cfg.Level)
 	if err != nil {
 		return err
@@ -89,8 +93,10 @@ func Initialize(cfg *LoggingConfig) error {
 
 func As() *zerolog.Logger {
 	loggerMux.RLock()
-	defer loggerMux.RUnlock()
-	return &logger
+	loggerCopy := logger // Create a copy while holding the lock
+	loggerMux.RUnlock()
+
+	return &loggerCopy // Return pointer to the copy, not to the shared global
 }
 
 func StartTimer() {
