@@ -91,6 +91,13 @@ func initializeLogger(cfg *LoggingConfig) error {
 	return nil
 }
 
+// As returns a pointer to a copy of the global logger.
+//
+// The returned logger shares the same underlying writer/hooks
+// (shallow copy), ensuring all logs go to the same destination,
+// but provides an independent pointer to avoid pointer aliasing.
+//
+// Thread-safe: uses RWMutex to prevent races during re-initialization.
 func As() *zerolog.Logger {
 	loggerMux.RLock()
 	loggerCopy := logger // Create a copy while holding the lock

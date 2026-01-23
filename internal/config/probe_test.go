@@ -2,6 +2,7 @@ package config
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -9,16 +10,17 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"golang.hedera.com/solo-cheetah/pkg/fsx"
 )
 
-func TestHasConfigChanged(t *testing.T) {
+func TestChangeProbe_HasChanged(t *testing.T) {
 	t.Run("returns false when file does not exist", func(t *testing.T) {
-		configMutex.Lock()
-		config.Path = "/nonexistent/file.yaml"
-		configMutex.Unlock()
+		probe := &ChangeProbe{
+			path:        "/nonexistent/file.yaml",
+			lastHash:    "",
+			lastModTime: time.Now(),
+		}
 
-		changed := HasChanged()
+		changed := probe.HasChanged()
 
 		assert.False(t, changed)
 	})
@@ -29,16 +31,13 @@ func TestHasConfigChanged(t *testing.T) {
 		configFile := filepath.Join(tmpDir, "config.yaml")
 		require.NoError(t, os.WriteFile(configFile, []byte("test: value"), 0644))
 
-		configMutex.Lock()
-		config.Path = configFile
-		info, _ := os.Stat(configFile)
-		config.LastModTime = info.ModTime()
-		configMutex.Unlock()
+		cfg, err := Initialize(configFile)
+		require.NoError(t, err)
 
-		// Wait to ensure we're past the mod time
-		time.Sleep(10 * time.Millisecond)
+		probe := NewChangeProbe(cfg)
 
-		changed := HasChanged()
+		// No changes yet
+		changed := probe.HasChanged()
 
 		assert.False(t, changed)
 	})
@@ -50,29 +49,22 @@ func TestHasConfigChanged(t *testing.T) {
 		content := []byte("test: value")
 		require.NoError(t, os.WriteFile(configFile, content, 0644))
 
-		info, _ := os.Stat(configFile)
-
-		// Get initial hash
-		hash, err := fsx.FileSha256(configFile)
+		cfg, err := Initialize(configFile)
 		require.NoError(t, err)
 
-		configMutex.Lock()
-		config.Path = configFile
-		config.LastModTime = info.ModTime().Add(-time.Hour) // Set to past
-		config.Hash = hash
-		configMutex.Unlock()
+		probe := NewChangeProbe(cfg)
+		// Set last mod time to past
+		probe.lastModTime = time.Now().Add(-time.Hour)
 
 		// Touch file to update mod time without changing content
 		now := time.Now()
 		require.NoError(t, os.Chtimes(configFile, now, now))
 
-		changed := HasChanged()
+		changed := probe.HasChanged()
 
 		assert.False(t, changed)
 		// Verify mod time was updated
-		configMutex.Lock()
-		assert.True(t, config.LastModTime.After(info.ModTime()))
-		configMutex.Unlock()
+		assert.True(t, probe.lastModTime.After(cfg.LastModTime))
 	})
 
 	t.Run("returns true when content changed", func(t *testing.T) {
@@ -81,25 +73,21 @@ func TestHasConfigChanged(t *testing.T) {
 		configFile := filepath.Join(tmpDir, "config.yaml")
 		require.NoError(t, os.WriteFile(configFile, []byte("test: value1"), 0644))
 
-		info, _ := os.Stat(configFile)
+		cfg, err := Initialize(configFile)
+		require.NoError(t, err)
 
-		configMutex.Lock()
-		config.Path = configFile
-		config.LastModTime = info.ModTime().Add(-time.Hour)
-		config.Hash = "old-hash"
-		configMutex.Unlock()
+		probe := NewChangeProbe(cfg)
+		probe.lastHash = "old-hash"
 
 		// Modify content
 		time.Sleep(10 * time.Millisecond)
 		require.NoError(t, os.WriteFile(configFile, []byte("test: value2"), 0644))
 
-		changed := HasChanged()
+		changed := probe.HasChanged()
 
 		assert.True(t, changed)
-		// Verify hash and mod time were updated
-		configMutex.Lock()
-		assert.NotEqual(t, "old-hash", config.Hash)
-		configMutex.Unlock()
+		// Verify hash was updated
+		assert.NotEqual(t, "old-hash", probe.lastHash)
 	})
 
 	t.Run("returns false when hash computation fails", func(t *testing.T) {
@@ -108,37 +96,47 @@ func TestHasConfigChanged(t *testing.T) {
 		configFile := filepath.Join(tmpDir, "config.yaml")
 		require.NoError(t, os.WriteFile(configFile, []byte("test: value"), 0644))
 
-		info, _ := os.Stat(configFile)
+		cfg, err := Initialize(configFile)
+		require.NoError(t, err)
 
-		configMutex.Lock()
-		config.Path = configFile
-		config.LastModTime = info.ModTime().Add(-time.Hour)
-		configMutex.Unlock()
+		probe := NewChangeProbe(cfg)
+		probe.lastModTime = time.Now().Add(-time.Hour)
 
 		// Make file unreadable (this might not work on all systems)
 		require.NoError(t, os.Chmod(configFile, 0000))
 		defer os.Chmod(configFile, 0644) // Restore for cleanup
 
-		changed := HasChanged()
+		changed := probe.HasChanged()
 
 		assert.False(t, changed)
 	})
 }
 
-func TestProbeConfigChanges(t *testing.T) {
+func TestChangeProbe_ProbeChanges(t *testing.T) {
 	t.Run("stops when context is cancelled", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		configFile := filepath.Join(tmpDir, "config.yaml")
+		require.NoError(t, os.WriteFile(configFile, []byte("test: value"), 0644))
+
+		cfg, err := Initialize(configFile)
+		require.NoError(t, err)
+
+		probe := NewChangeProbe(cfg)
 		ctx, cancel := context.WithCancel(context.Background())
 		ch := make(chan struct{}, 1)
 
 		// Start probe
-		go ProbeChanges(ctx, 100*time.Millisecond, ch)
+		go probe.ProbeChanges(ctx, 100*time.Millisecond, ch)
 
 		// Cancel immediately
 		cancel()
 
 		// Wait for probe to stop and close channel
 		select {
-		case <-ch:
+		case _, ok := <-ch:
+			if ok {
+				t.Fatal("Expected channel to be closed")
+			}
 			// Channel closed as expected
 		case <-time.After(1 * time.Second):
 			t.Fatal("Probe did not stop within timeout")
@@ -151,20 +149,16 @@ func TestProbeConfigChanges(t *testing.T) {
 		configFile := filepath.Join(tmpDir, "config.yaml")
 		require.NoError(t, os.WriteFile(configFile, []byte("test: value1"), 0644))
 
-		info, _ := os.Stat(configFile)
+		cfg, err := Initialize(configFile)
+		require.NoError(t, err)
 
-		configMutex.Lock()
-		config.Path = configFile
-		config.LastModTime = info.ModTime()
-		config.Hash = "initial-hash"
-		configMutex.Unlock()
-
+		probe := NewChangeProbe(cfg)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		ch := make(chan struct{}, 1)
 
 		// Start probe with short interval
-		go ProbeChanges(ctx, 50*time.Millisecond, ch)
+		go probe.ProbeChanges(ctx, 50*time.Millisecond, ch)
 
 		// Wait for first tick
 		time.Sleep(60 * time.Millisecond)
@@ -187,20 +181,19 @@ func TestProbeConfigChanges(t *testing.T) {
 		configFile := filepath.Join(tmpDir, "config.yaml")
 		require.NoError(t, os.WriteFile(configFile, []byte("test: value1"), 0644))
 
-		info, _ := os.Stat(configFile)
+		cfg, err := Initialize(configFile)
+		require.NoError(t, err)
 
-		configMutex.Lock()
-		config.Path = configFile
-		config.LastModTime = info.ModTime().Add(-time.Hour)
-		config.Hash = "old-hash"
-		configMutex.Unlock()
+		probe := NewChangeProbe(cfg)
+		// Set last mod time to past to ensure change detection
+		probe.lastModTime = time.Now().Add(-time.Hour)
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		ch := make(chan struct{}) // Unbuffered - will block
 
 		// Start probe
-		go ProbeChanges(ctx, 50*time.Millisecond, ch)
+		go probe.ProbeChanges(ctx, 50*time.Millisecond, ch)
 
 		// Modify config
 		require.NoError(t, os.WriteFile(configFile, []byte("test: value2"), 0644))
@@ -237,21 +230,16 @@ func TestProbeConfigChanges(t *testing.T) {
 		content := []byte("test: value")
 		require.NoError(t, os.WriteFile(configFile, content, 0644))
 
-		info, _ := os.Stat(configFile)
-		hash, _ := fsx.FileSha256(configFile)
+		cfg, err := Initialize(configFile)
+		require.NoError(t, err)
 
-		configMutex.Lock()
-		config.Path = configFile
-		config.LastModTime = info.ModTime()
-		config.Hash = hash
-		configMutex.Unlock()
-
+		probe := NewChangeProbe(cfg)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		ch := make(chan struct{}, 1)
 
 		// Start probe
-		go ProbeChanges(ctx, 50*time.Millisecond, ch)
+		go probe.ProbeChanges(ctx, 50*time.Millisecond, ch)
 
 		// Wait for several ticks
 		time.Sleep(200 * time.Millisecond)
@@ -266,11 +254,19 @@ func TestProbeConfigChanges(t *testing.T) {
 	})
 
 	t.Run("closes channel on exit", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		configFile := filepath.Join(tmpDir, "config.yaml")
+		require.NoError(t, os.WriteFile(configFile, []byte("test: value"), 0644))
+
+		cfg, err := Initialize(configFile)
+		require.NoError(t, err)
+
+		probe := NewChangeProbe(cfg)
 		ctx, cancel := context.WithCancel(context.Background())
 		ch := make(chan struct{})
 
 		// Start probe
-		go ProbeChanges(ctx, 100*time.Millisecond, ch)
+		go probe.ProbeChanges(ctx, 100*time.Millisecond, ch)
 
 		// Cancel context
 		cancel()
@@ -278,5 +274,108 @@ func TestProbeConfigChanges(t *testing.T) {
 		// Channel should be closed
 		_, open := <-ch
 		assert.False(t, open, "Channel should be closed after probe exits")
+	})
+
+	t.Run("handles rapid config changes", func(t *testing.T) {
+		// Setup temp config file
+		tmpDir := t.TempDir()
+		configFile := filepath.Join(tmpDir, "config.yaml")
+		require.NoError(t, os.WriteFile(configFile, []byte("test: value1"), 0644))
+
+		cfg, err := Initialize(configFile)
+		require.NoError(t, err)
+
+		probe := NewChangeProbe(cfg)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		ch := make(chan struct{}, 10) // Buffered to capture multiple signals
+
+		// Start probe with short interval
+		go probe.ProbeChanges(ctx, 20*time.Millisecond, ch)
+
+		// Wait for first tick
+		time.Sleep(25 * time.Millisecond)
+
+		// Make multiple rapid changes
+		for i := 2; i <= 5; i++ {
+			content := []byte(fmt.Sprintf("test: value%d", i))
+			require.NoError(t, os.WriteFile(configFile, content, 0644))
+			time.Sleep(5 * time.Millisecond)
+		}
+
+		// Wait for probe to detect changes
+		time.Sleep(100 * time.Millisecond)
+
+		// Should receive at least one signal
+		signalCount := 0
+		timeout := time.After(100 * time.Millisecond)
+	drainLoop:
+		for {
+			select {
+			case <-ch:
+				signalCount++
+			case <-timeout:
+				break drainLoop
+			}
+		}
+
+		assert.Greater(t, signalCount, 0, "Should receive at least one change signal")
+	})
+
+	t.Run("continues running after non-fatal errors", func(t *testing.T) {
+		// Create config file in a directory that will be removed
+		tmpDir := t.TempDir()
+		subDir := filepath.Join(tmpDir, "subdir")
+		require.NoError(t, os.Mkdir(subDir, 0755))
+		configFile := filepath.Join(subDir, "config.yaml")
+		require.NoError(t, os.WriteFile(configFile, []byte("test: value1"), 0644))
+
+		cfg, err := Initialize(configFile)
+		require.NoError(t, err)
+
+		probe := NewChangeProbe(cfg)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		ch := make(chan struct{}, 1)
+
+		// Start probe
+		go probe.ProbeChanges(ctx, 50*time.Millisecond, ch)
+
+		// Wait for initial tick
+		time.Sleep(60 * time.Millisecond)
+
+		// Remove the directory (this will cause file access errors)
+		os.RemoveAll(subDir)
+
+		// Probe should continue running despite errors
+		time.Sleep(150 * time.Millisecond)
+
+		// Cancel and verify probe stops normally
+		cancel()
+
+		select {
+		case _, ok := <-ch:
+			assert.False(t, ok, "Channel should be closed")
+		case <-time.After(500 * time.Millisecond):
+			t.Fatal("Probe did not stop after context cancellation")
+		}
+	})
+}
+
+func TestNewChangeProbe(t *testing.T) {
+	t.Run("creates probe with config values", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		configFile := filepath.Join(tmpDir, "config.yaml")
+		require.NoError(t, os.WriteFile(configFile, []byte("test: value"), 0644))
+
+		cfg, err := Initialize(configFile)
+		require.NoError(t, err)
+
+		probe := NewChangeProbe(cfg)
+
+		assert.NotNil(t, probe)
+		assert.Equal(t, cfg.Path, probe.path)
+		assert.Equal(t, cfg.Hash, probe.lastHash)
+		assert.Equal(t, cfg.LastModTime, probe.lastModTime)
 	})
 }

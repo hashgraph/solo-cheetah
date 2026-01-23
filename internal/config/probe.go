@@ -2,15 +2,38 @@ package config
 
 import (
 	"context"
-	"os"
+	"sync"
 	"time"
 
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 )
 
+// ChangeProbe monitors a configuration file for changes
+type ChangeProbe struct {
+	path        string
+	lastHash    string
+	lastModTime time.Time
+	mu          sync.Mutex
+}
+
+// NewChangeProbe creates a new configuration probe for the given file path
+func NewChangeProbe(cfg *Config) *ChangeProbe {
+	return &ChangeProbe{
+		path:        cfg.Path,
+		lastHash:    cfg.Hash,
+		lastModTime: cfg.LastModTime,
+	}
+}
+
 // ProbeChanges periodically checks for configuration changes and notifies via the provided channel.
-func ProbeChanges(ctx context.Context, delay time.Duration, ch chan struct{}) {
+// The channel is closed when the probe stops (either due to context cancellation or error).
+//
+// Parameters:
+//   - ctx: Context for cancellation
+//   - delay: How often to check for changes
+//   - ch: Channel to send change notifications on
+func (p *ChangeProbe) ProbeChanges(ctx context.Context, delay time.Duration, ch chan struct{}) {
 	defer close(ch)
 
 	logx.As().Trace().Dur("interval", delay).Msg("Config probe started")
@@ -23,7 +46,7 @@ func ProbeChanges(ctx context.Context, delay time.Duration, ch chan struct{}) {
 			logx.As().Trace().Msg("Config probe stopping due to context cancellation")
 			return
 		case <-ticker.C:
-			if HasChanged() {
+			if p.HasChanged() {
 				select {
 				case ch <- struct{}{}:
 					logx.As().Debug().Msg("Configuration change detected")
@@ -38,32 +61,30 @@ func ProbeChanges(ctx context.Context, delay time.Duration, ch chan struct{}) {
 
 // HasChanged checks if the configuration file has changed based on its modification time and hash.
 // This function is concurrency-safe and can be called from multiple goroutines.
-func HasChanged() bool {
-	configMutex.Lock()
-	defer configMutex.Unlock()
+//
+// Returns:
+//   - true if the file has been modified, false otherwise
+func (p *ChangeProbe) HasChanged() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 
-	info, err := os.Stat(config.Path)
+	hash, modTime, err := fsx.FileHashAndModTime(p.path)
 	if err != nil {
+		logx.As().Warn().Str("path", p.path).Err(err).Msg("Failed to check config file")
 		return false
 	}
 
-	hash, err := fsx.FileSha256(config.Path)
-	if err != nil {
-		logx.As().Warn().Str("path", config.Path).Err(err).Msg("Failed to compute config file hash")
-		return false
-	}
-
-	modTime := info.ModTime()
-	if modTime.After(config.LastModTime) {
-		if hash == config.Hash {
-			// update only mod time
-			config.LastModTime = modTime
+	// If modification time is newer and hash is different, config changed
+	if modTime.After(p.lastModTime) {
+		if hash == p.lastHash {
+			// File touched but content unchanged
+			p.lastModTime = modTime
 			return false
 		}
 
-		// update hash and mod time
-		config.Hash = hash
-		config.LastModTime = modTime
+		// Content changed
+		p.lastHash = hash
+		p.lastModTime = modTime
 		return true
 	}
 

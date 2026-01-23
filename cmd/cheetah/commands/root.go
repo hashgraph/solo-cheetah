@@ -1,14 +1,9 @@
 package commands
 
 import (
-	"context"
-	"fmt"
 	_ "net/http/pprof"
 
 	"github.com/spf13/cobra"
-	"golang.hedera.com/solo-cheetah/internal/config"
-	"golang.hedera.com/solo-cheetah/pkg/logx"
-	"golang.hedera.com/solo-cheetah/pkg/sniff"
 )
 
 var (
@@ -30,8 +25,6 @@ func Execute() error {
 }
 
 func init() {
-	cobra.OnInitialize(initConfig)
-
 	rootCmd.PersistentFlags().StringVarP(&flagConfig, "config", "c", "", "config file path")
 	rootCmd.PersistentFlags().BoolVarP(&flagPoll, "poll", "", true, "continuously poll for marker files")
 	rootCmd.PersistentFlags().StringVarP(&flagConfigCheckInterval, "config-check-interval", "", "30s", "interval for checking configuration changes (e.g., 30s, 1m, 5m)")
@@ -43,24 +36,4 @@ func init() {
 	//_ = rootCmd.MarkPersistentFlagRequired("end-date")
 
 	rootCmd.AddCommand(uploadCmd)
-}
-
-func initConfig() {
-	var err error
-	err = config.Initialize(flagConfig)
-	if err != nil {
-		fmt.Println("failed to initialize config")
-		cobra.CheckErr(err)
-	}
-
-	err = logx.Initialize(config.Get().Log)
-	if err != nil {
-		fmt.Println(err)
-		cobra.CheckErr(err)
-	}
-}
-
-func startProfiling(ctx context.Context) error {
-	profilingConf := *config.Get().Profiling
-	return sniff.Start(ctx, profilingConf)
 }

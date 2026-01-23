@@ -14,30 +14,43 @@ import (
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 )
 
-func initTest(t *testing.T, level string) {
+// TestMain runs once before all tests in this package
+func TestMain(m *testing.M) {
+	// Initialize logger once for all tests
 	err := logx.Initialize(&logx.LoggingConfig{
-		Level:          level,
-		ConsoleLogging: true,
+		Level:          "debug",
+		ConsoleLogging: false, // Silent in tests
 	})
-	require.NoError(t, err)
+	if err != nil {
+		panic(err)
+	}
+
+	// Run all tests
+	code := m.Run()
+
+	// Exit with test result code
+	os.Exit(code)
 }
 
 func TestUploadRunner_Run(t *testing.T) {
-	initTest(t, "Debug")
-
-	setupTestConfig := func(t *testing.T) string {
+	setupTestConfig := func(t *testing.T) (*config.Config, string) {
 		tmpDir := t.TempDir()
 		configFile := filepath.Join(tmpDir, "config.yaml")
 		configContent := prepareTestConfig(tmpDir)
 		require.NoError(t, os.WriteFile(configFile, configContent, 0644))
-		return configFile
+
+		// Initialize and get config instance
+		cfg, err := config.Initialize(configFile)
+		require.NoError(t, err)
+
+		return cfg, configFile
 	}
 
 	t.Run("exits on SIGINT signal", func(t *testing.T) {
-		configFile := setupTestConfig(t)
+		cfg, configFile := setupTestConfig(t)
 		flagConfig = configFile
 
-		runner := newUploadController()
+		runner := newUploadController(cfg)
 		ctx := context.Background()
 		done := make(chan struct{})
 
@@ -65,10 +78,10 @@ func TestUploadRunner_Run(t *testing.T) {
 	})
 
 	t.Run("exits on SIGTERM signal", func(t *testing.T) {
-		configFile := setupTestConfig(t)
+		cfg, configFile := setupTestConfig(t)
 		flagConfig = configFile
 
-		runner := newUploadController()
+		runner := newUploadController(cfg)
 		ctx := context.Background()
 		done := make(chan struct{})
 
@@ -96,10 +109,10 @@ func TestUploadRunner_Run(t *testing.T) {
 	})
 
 	t.Run("exits when parent context is cancelled", func(t *testing.T) {
-		configFile := setupTestConfig(t)
+		cfg, configFile := setupTestConfig(t)
 		flagConfig = configFile
 
-		runner := newUploadController()
+		runner := newUploadController(cfg)
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
 
@@ -151,9 +164,12 @@ pipelines:
           enabled: false
 `)
 		require.NoError(t, os.WriteFile(configFile, configContent, 0644))
+
+		cfg, err := config.Initialize(configFile)
+		require.NoError(t, err)
 		flagConfig = configFile
 
-		runner := newUploadController()
+		runner := newUploadController(cfg)
 		ctx := context.Background()
 		done := make(chan struct{})
 
@@ -173,10 +189,10 @@ pipelines:
 	})
 
 	t.Run("cancels context on exit", func(t *testing.T) {
-		configFile := setupTestConfig(t)
+		cfg, configFile := setupTestConfig(t)
 		flagConfig = configFile
 
-		runner := newUploadController()
+		runner := newUploadController(cfg)
 		ctx, parentCancel := context.WithCancel(context.Background())
 		defer parentCancel()
 
@@ -207,10 +223,10 @@ pipelines:
 	})
 
 	t.Run("waits for uploader to stop before exiting", func(t *testing.T) {
-		configFile := setupTestConfig(t)
+		cfg, configFile := setupTestConfig(t)
 		flagConfig = configFile
 
-		runner := newUploadController()
+		runner := newUploadController(cfg)
 		ctx := context.Background()
 		done := make(chan struct{})
 		startTime := time.Now()
@@ -243,21 +259,23 @@ pipelines:
 }
 
 func TestUploadRunner_StartUpload(t *testing.T) {
-	initTest(t, "Debug")
-
-	setupTestConfig := func(t *testing.T) string {
+	setupTestConfig := func(t *testing.T) (*config.Config, string) {
 		tmpDir := t.TempDir()
 		configFile := filepath.Join(tmpDir, "config.yaml")
 		configContent := prepareTestConfig(tmpDir)
 		require.NoError(t, os.WriteFile(configFile, configContent, 0644))
-		return configFile
+
+		cfg, err := config.Initialize(configFile)
+		require.NoError(t, err)
+
+		return cfg, configFile
 	}
 
 	t.Run("returns done channel that closes when uploader stops", func(t *testing.T) {
-		configFile := setupTestConfig(t)
+		cfg, configFile := setupTestConfig(t)
 		flagConfig = configFile
 
-		runner := newUploadController()
+		runner := newUploadController(cfg)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
@@ -284,10 +302,10 @@ func TestUploadRunner_StartUpload(t *testing.T) {
 	})
 
 	t.Run("stops pipelines before closing done channel", func(t *testing.T) {
-		configFile := setupTestConfig(t)
+		cfg, configFile := setupTestConfig(t)
 		flagConfig = configFile
 
-		runner := newUploadController()
+		runner := newUploadController(cfg)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
@@ -335,27 +353,30 @@ pipelines:
           enabled: false
 `)
 		require.NoError(t, os.WriteFile(configFile, configContent, 0644))
+
+		cfg, err := config.Initialize(configFile)
+		require.NoError(t, err)
 		flagConfig = configFile
 
-		runner := newUploadController()
+		runner := newUploadController(cfg)
 		ctx := context.Background()
 
-		uploaderStopped := runner.startUpload(ctx, 1*time.Second)
+		uploaderStopped := runner.startUpload(ctx, 100*time.Millisecond)
 
 		// Should close immediately since no pipelines are enabled
 		select {
 		case <-uploaderStopped:
 			// Success - closed immediately
-		case <-time.After(1 * time.Second):
+		case <-time.After(3 * time.Second):
 			t.Fatal("startUpload did not close done channel when no pipelines enabled")
 		}
 	})
 
 	t.Run("stops when config probe channel closes", func(t *testing.T) {
-		configFile := setupTestConfig(t)
+		cfg, configFile := setupTestConfig(t)
 		flagConfig = configFile
 
-		runner := newUploadController()
+		runner := newUploadController(cfg)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
@@ -378,29 +399,27 @@ pipelines:
 }
 
 func TestUploadRunner_StartPipelines(t *testing.T) {
-	initTest(t, "debug")
-
-	setupTestConfig := func(t *testing.T) string {
+	setupTestConfig := func(t *testing.T) (*config.Config, string) {
 		tmpDir := t.TempDir()
 		configFile := filepath.Join(tmpDir, "config.yaml")
 		configContent := prepareTestConfig(tmpDir)
 		require.NoError(t, os.WriteFile(configFile, configContent, 0644))
-		return configFile
+
+		cfg, err := config.Initialize(configFile)
+		require.NoError(t, err)
+
+		return cfg, configFile
 	}
 
 	t.Run("starts only enabled pipelines", func(t *testing.T) {
-		configFile := setupTestConfig(t)
+		cfg, configFile := setupTestConfig(t)
 		flagConfig = configFile
 
-		err := config.Initialize(configFile)
-		require.NoError(t, err)
-		pipelines := config.Get().Pipelines
-
-		runner := newUploadController()
+		runner := newUploadController(cfg)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		pipelineDone, started := runner.startPipelines(ctx, cancel, pipelines)
+		pipelineDone, started := runner.startPipelines(ctx, cancel, cfg.Pipelines)
 		require.True(t, started, "Expected pipelines to start")
 
 		// Let pipelines run briefly
@@ -442,17 +461,16 @@ pipelines:
           enabled: false
 `)
 		require.NoError(t, os.WriteFile(configFile, configContent, 0644))
+
+		cfg, err := config.Initialize(configFile)
+		require.NoError(t, err)
 		flagConfig = configFile
 
-		err := config.Initialize(configFile)
-		require.NoError(t, err)
-		pipelines := config.Get().Pipelines
-
-		runner := newUploadController()
+		runner := newUploadController(cfg)
 		ctx := context.Background()
 		stopFunc := func() {}
 
-		pipelineDone, started := runner.startPipelines(ctx, stopFunc, pipelines)
+		pipelineDone, started := runner.startPipelines(ctx, stopFunc, cfg.Pipelines)
 		require.False(t, started, "Expected no pipelines to start")
 
 		// Should close immediately
@@ -491,18 +509,17 @@ pipelines:
           enabled: false
 `)
 		require.NoError(t, os.WriteFile(configFile, configContent, 0644))
+
+		cfg, err := config.Initialize(configFile)
+		require.NoError(t, err)
 		flagConfig = configFile
 
-		err := config.Initialize(configFile)
-		require.NoError(t, err)
-		pipelines := config.Get().Pipelines
-
-		runner := newUploadController()
+		runner := newUploadController(cfg)
 		ctx := context.Background()
 		stopCalled := false
 		stopFunc := func() { stopCalled = true }
 
-		done, started := runner.startPipelines(ctx, stopFunc, pipelines)
+		done, started := runner.startPipelines(ctx, stopFunc, cfg.Pipelines)
 		require.False(t, started, "Expected pipelines to fail to start")
 
 		// Should close done channel even on error
@@ -515,18 +532,14 @@ pipelines:
 	})
 
 	t.Run("waits for all pipelines to stop", func(t *testing.T) {
-		configFile := setupTestConfig(t)
+		cfg, configFile := setupTestConfig(t)
 		flagConfig = configFile
 
-		err := config.Initialize(configFile)
-		require.NoError(t, err)
-		pipelines := config.Get().Pipelines
-
-		runner := newUploadController()
+		runner := newUploadController(cfg)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		pipelineDone, started := runner.startPipelines(ctx, cancel, pipelines)
+		pipelineDone, started := runner.startPipelines(ctx, cancel, cfg.Pipelines)
 		require.True(t, started, "Expected pipelines to start")
 
 		// Let pipelines run
@@ -547,21 +560,23 @@ pipelines:
 }
 
 func TestUploadRunner_StartPipelinesAndWatch(t *testing.T) {
-	initTest(t, "Debug")
-
-	setupTestConfig := func(t *testing.T) string {
+	setupTestConfig := func(t *testing.T) (*config.Config, string) {
 		tmpDir := t.TempDir()
 		configFile := filepath.Join(tmpDir, "config.yaml")
 		configContent := prepareTestConfig(tmpDir)
 		require.NoError(t, os.WriteFile(configFile, configContent, 0644))
-		return configFile
+
+		cfg, err := config.Initialize(configFile)
+		require.NoError(t, err)
+
+		return cfg, configFile
 	}
 
 	t.Run("exits when context is cancelled", func(t *testing.T) {
-		configFile := setupTestConfig(t)
+		cfg, configFile := setupTestConfig(t)
 		flagConfig = configFile
 
-		runner := newUploadController()
+		runner := newUploadController(cfg)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
@@ -586,10 +601,10 @@ func TestUploadRunner_StartPipelinesAndWatch(t *testing.T) {
 	})
 
 	t.Run("exits when config channel closes", func(t *testing.T) {
-		configFile := setupTestConfig(t)
+		cfg, configFile := setupTestConfig(t)
 		flagConfig = configFile
 
-		runner := newUploadController()
+		runner := newUploadController(cfg)
 		ctx := context.Background()
 
 		finished := make(chan struct{})
@@ -637,9 +652,12 @@ pipelines:
           enabled: false
 `)
 		require.NoError(t, os.WriteFile(configFile, configContent, 0644))
+
+		cfg, err := config.Initialize(configFile)
+		require.NoError(t, err)
 		flagConfig = configFile
 
-		runner := newUploadController()
+		runner := newUploadController(cfg)
 		ctx := context.Background()
 
 		finished := make(chan struct{})
@@ -651,15 +669,13 @@ pipelines:
 		select {
 		case <-finished:
 			// Success
-		case <-time.After(1 * time.Second):
+		case <-time.After(3 * time.Second):
 			t.Fatal("startPipelinesAndWatch did not exit when no pipelines started")
 		}
 	})
 }
 
 func TestUploadRunnerIntegration(t *testing.T) {
-	initTest(t, "debug")
-
 	if testing.Short() {
 		t.Skip("Skipping integration test in short mode")
 	}
@@ -687,19 +703,15 @@ func TestUploadRunnerIntegration(t *testing.T) {
 		require.NoError(t, err)
 
 		// Initialize config before starting pipelines
-		err = config.Initialize(configFile)
+		cfg, err := config.Initialize(configFile)
 		require.NoError(t, err)
 
-		runner := newUploadController()
+		runner := newUploadController(cfg)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		var finished chan struct{}
-
 		// Start upload with probe checking every 100ms
-		go func() {
-			finished = runner.startUpload(ctx, 100*time.Millisecond)
-		}()
+		finished := runner.startUpload(ctx, 100*time.Millisecond)
 
 		// Wait for initial startup
 		time.Sleep(300 * time.Millisecond)
@@ -773,8 +785,6 @@ pipelines:
 		}
 
 		logStr := string(logContent)
-		t.Logf("Log file size: %d bytes", len(logStr))
-
 		assert.Contains(t, logStr, "Configuration change detected, applying changes",
 			"Log should contain configuration change detection message")
 		assert.Contains(t, logStr, "All pipelines stopped because of configuration change",

@@ -16,6 +16,7 @@ import (
 	"golang.hedera.com/solo-cheetah/internal/scanner"
 	"golang.hedera.com/solo-cheetah/internal/storage"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
+	"golang.hedera.com/solo-cheetah/pkg/sniff"
 )
 
 var uploadCmd = &cobra.Command{
@@ -32,7 +33,13 @@ var uploadCmd = &cobra.Command{
 			return fmt.Errorf("command context is nil")
 		}
 
-		return newUploadController().run(cmd.Context())
+		// Initialize configuration and get instance
+		cfg, err := config.Initialize(flagConfig)
+		if err != nil {
+			return err
+		}
+
+		return newUploadController(cfg).run(cmd.Context())
 	},
 }
 
@@ -50,15 +57,24 @@ var uploadCmd = &cobra.Command{
 //   - downloadController: could manage download operations
 //   - syncController: could handle bidirectional synchronization
 //   - migrationController: could manage data migration workflows
-type uploadController struct{}
+type uploadController struct {
+	cfg    *config.Config
+	cfgMux sync.RWMutex // protects cfg during hot reload
+}
 
-// newUploadController creates a new instance of uploadController.
-// The controller is stateless and relies on the global configuration.
+// newUploadController creates a new instance of uploadController with the given configuration.
+// This supports dependency injection pattern, allowing tests to pass custom configs
+// without relying on global state.
+//
+// Parameters:
+//   - cfg: Configuration instance to use for this controller
 //
 // Returns:
 //   - *uploadController: a new upload controller instance
-func newUploadController() *uploadController {
-	return &uploadController{}
+func newUploadController(cfg *config.Config) *uploadController {
+	return &uploadController{
+		cfg: cfg,
+	}
 }
 
 // run is the main entry point for the upload controller.
@@ -98,12 +114,8 @@ func (uc *uploadController) run(ctx context.Context) error {
 	ctx, cancelFunc := context.WithCancel(ctx)
 	defer cancelFunc()
 
-	// Initialize configuration
-	if err := config.Initialize(flagConfig); err != nil {
-		return err
-	}
-
-	err := startProfiling(ctx)
+	// Start profiling with controller's config
+	err := sniff.Start(ctx, *uc.cfg.Profiling)
 	if err != nil {
 		return err
 	}
@@ -161,9 +173,12 @@ func (uc *uploadController) run(ctx context.Context) error {
 func (uc *uploadController) startUpload(ctx context.Context, probeInterval time.Duration) chan struct{} {
 	done := make(chan struct{})
 
+	// Create config probe to watch for configuration changes
+	probe := config.NewChangeProbe(uc.cfg)
+
 	// start config probe to watch for configuration changes
 	ch := make(chan struct{}, 1)
-	go config.ProbeChanges(ctx, probeInterval, ch)
+	go probe.ProbeChanges(ctx, probeInterval, ch)
 
 	// start upload controller to manage pipelines
 	go uc.startPipelinesAndWatch(ctx, done, ch)
@@ -223,7 +238,10 @@ func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, finished
 	}()
 
 	// start all pipelines
-	pipelines := config.Get().Pipelines
+	uc.cfgMux.RLock()
+	pipelines := uc.cfg.Pipelines
+	uc.cfgMux.RUnlock()
+
 	ctxPipeline, cancelPipelineCtx = context.WithCancel(ctx)
 	pipelinesDone, pipelineStarted = uc.startPipelines(ctxPipeline, cancelPipelineCtx, pipelines)
 	if !pipelineStarted {
@@ -251,10 +269,17 @@ func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, finished
 			logx.As().Info().Msg("All pipelines stopped because of configuration change")
 
 			// Reload configuration
-			if err := config.Initialize(flagConfig); err != nil {
+			newCfg, err := config.Initialize(flagConfig)
+			if err != nil {
 				logx.As().Error().Err(err).Msg("Failed to initialize config")
 				return // exit on config load failure, defer will close the finished channel
 			}
+
+			// Update controller's config with mutex protection
+			uc.cfgMux.Lock()
+			uc.cfg = newCfg
+			pipelines = uc.cfg.Pipelines
+			uc.cfgMux.Unlock()
 
 			// restart all pipelines with new configuration
 			ctxPipeline, cancelPipelineCtx = context.WithCancel(ctx)
@@ -306,32 +331,30 @@ func (uc *uploadController) startPipelines(ctx context.Context, cancelCtx contex
 	totalStarted := 0
 	var pipelineIds []string
 
-	// Start goroutine that waits for all pipelines to complete
-	// We'll pass the values through a channel to avoid race conditions
-	type pipelineInfo struct {
-		total int
-		ids   []string
-	}
-	infoCh := make(chan pipelineInfo, 1)
+	// Signal channel: closed when we're done adding to WaitGroup
+	// This prevents race conditions by ensuring wg.Wait() is never called
+	// concurrently with wg.Add()
+	ready := make(chan struct{})
 
+	// Start goroutine immediately to handle cleanup on all paths (success/error)
+	// The goroutine waits for the "ready" signal before calling wg.Wait()
 	go func() {
-		// Wait for all pipelines to finish
-		wg.Wait()
-
-		// Receive pipeline info from main goroutine
-		info := <-infoCh
+		<-ready   // Block until we signal that all wg.Add() calls are done
+		wg.Wait() // Now safe to wait - no more wg.Add() calls will happen
 
 		// Log total execution time if any pipelines were started
-		if info.total > 0 {
-			logx.As().Info().Int("total", info.total).
-				Strs("pipelines", info.ids).
+		if totalStarted > 0 {
+			logx.As().Info().Int("total", totalStarted).
+				Strs("pipelines", pipelineIds).
 				Str("total_time", logx.ExecutionTime()).Msg("All pipelines have stopped")
 		}
 
 		close(done) // Always close done, regardless of error path
 	}()
 
-	for _, pipeline := range pipelines {
+	for _, p := range pipelines {
+		pipeline := *p // make a local copy to avoid race conditions with config reloads
+
 		if !pipeline.Enabled {
 			logx.As().Warn().Str("pipeline", pipeline.Name).Msg("Pipeline disabled")
 			continue
@@ -355,16 +378,18 @@ func (uc *uploadController) startPipelines(ctx context.Context, cancelCtx contex
 			pipeline.Scanner.Directory, pipeline.Scanner.Pattern, pipeline.Scanner.BatchSize)
 		if err != nil {
 			logx.As().Error().Err(err).Str("pipeline", pipeline.Name).Msg("Failed to create scanner")
-			cancelCtx()        // Trigger shutdown of other pipelines
-			return done, false // defer will close done
+			cancelCtx()  // Trigger shutdown of other pipelines
+			close(ready) // Signal goroutine even on error
+			return done, false
 		}
 
 		// Prepare processors
 		pc, err := uc.prepareProcessors(pipeline)
 		if err != nil {
 			logx.As().Error().Err(err).Str("pipeline", pipeline.Name).Msg("Failed to prepare processor dependencies")
-			cancelCtx()        // Trigger shutdown of other pipelines
-			return done, false // defer will close done
+			cancelCtx()  // Trigger shutdown of other pipelines
+			close(ready) // Signal goroutine even on error
+			return done, false
 		}
 
 		// Start pipeline in a separate goroutine
@@ -378,23 +403,20 @@ func (uc *uploadController) startPipelines(ctx context.Context, cancelCtx contex
 				logx.As().Error().Stack().Err(pipelineErr).Msg("Stopping all pipelines because of error")
 				cancelCtx() // cancel all pipelines if one fails
 			}
-		}(ctx, *pipeline, sc, pc)
+		}(ctx, pipeline, sc, pc) // must pass by value to avoid race conditions
+
 		totalStarted++
 		pipelineIds = append(pipelineIds, pipeline.Name)
 	}
 
-	// Send pipeline info to the waiting goroutine (safe now that loop is done)
-	infoCh <- pipelineInfo{
-		total: totalStarted,
-		ids:   pipelineIds,
-	}
-
 	if totalStarted == 0 {
 		logx.As().Warn().Msg("No pipelines started, exiting upload controller")
-		cancelCtx() // No pipelines to run, cancel context to avoid hanging
+		cancelCtx()  // No pipelines to run, cancel context to avoid hanging
+		close(ready) // Signal goroutine even when no pipelines
 		return done, false
 	}
 
+	close(ready) // Signal goroutine: all wg.Add() calls complete, safe to proceed
 	return done, true
 }
 
@@ -431,7 +453,7 @@ func (uc *uploadController) startPipelines(ctx context.Context, cancelCtx contex
 //	  - Creates 4 processor instances
 //	  - Each processor has its own S3 storage handler
 //	  - All 4 processors can upload to S3 in parallel
-func (uc *uploadController) prepareProcessors(pc *config.PipelineConfig) ([]core.Processor, error) {
+func (uc *uploadController) prepareProcessors(pc config.PipelineConfig) ([]core.Processor, error) {
 	// initialize processors
 	var processors []core.Processor
 	for i := 0; i < pc.Processor.MaxProcessors; i++ {
