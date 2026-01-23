@@ -113,14 +113,17 @@ func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker core.
 	markerPath := marker.Path
 	markerInfo := marker.Info
 	var err error
+
+	// Store logger for hot path - retry loop that may iterate multiple times
+	logger := logx.As()
 	for {
 		select {
 		case <-ctx.Done():
-			logx.As().Warn().Msg("Processor context cancelled while waiting for marker file to be ready")
+			logger.Warn().Msg("Processor context cancelled while waiting for marker file to be ready")
 			return nil, context.Canceled
 		default:
 			if attempts >= p.markerCheckConfig.maxAttempts {
-				logx.As().Warn().
+				logger.Warn().
 					Str("marker", markerPath).
 					Int("attempts", attempts).
 					Int("max_attempts", p.markerCheckConfig.maxAttempts).
@@ -131,7 +134,7 @@ func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker core.
 			markerInfo, err = os.Stat(markerPath)
 			if err == nil {
 				if markerInfo.Size() >= p.markerCheckConfig.minSize {
-					logx.As().Trace().
+					logger.Trace().
 						Str("marker", markerPath).
 						Int64("size", markerInfo.Size()).
 						Int64("min_size", p.markerCheckConfig.minSize).
@@ -141,7 +144,7 @@ func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker core.
 					return markerInfo, nil
 				}
 
-				logx.As().Warn().
+				logger.Warn().
 					Str("marker", markerPath).
 					Int64("size", markerInfo.Size()).
 					Int64("min_size", p.markerCheckConfig.minSize).
@@ -351,11 +354,13 @@ func (p *processor) remove(ctx context.Context, stored <-chan core.ProcessorResu
 					Str("local_files", fmt.Sprintf("%v", removalCandidates)).
 					Msg("Processor processed marker file, removing local copies")
 
+				// Store logger for hot path - called once per removal candidate
+				logger := logx.As()
 				for _, pathToRemove := range removalCandidates {
 					if _, exists := fsx.PathExists(pathToRemove); exists {
 						err := os.Remove(pathToRemove)
 						if err != nil {
-							logx.As().
+							logger.
 								Err(err).
 								Str("trace_id", resp.TraceId).
 								Str("path", pathToRemove).
@@ -366,7 +371,7 @@ func (p *processor) remove(ctx context.Context, stored <-chan core.ProcessorResu
 								return
 							}
 						}
-						logx.As().Info().
+						logger.Info().
 							Str("path", pathToRemove).
 							Str("trace_id", resp.TraceId).
 							Str("processor", p.Info()).

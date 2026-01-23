@@ -596,10 +596,12 @@ func (uc *uploadController) startPipeline(ctx context.Context, cfg *config.Pipel
 			}()
 
 			errorFound := false
+			// Store logger for hot path - error loop may iterate many times
+			logger := logx.As()
 			for err := range ech {
 				if err != nil {
 					errorFound = true
-					logx.As().Error().
+					logger.Error().
 						Str("pipeline", cfg.Name).
 						Err(err).Msg("Error occurred in pipeline")
 				}

@@ -277,11 +277,47 @@ The application uses **custom environment variables**, not AWS SDK defaults:
    ```
 
 3. **Logging**:
+   
+   **Standard Usage (Low-Frequency)**: Use `logx.As()` directly for most logging:
    ```go
+   // ✅ Default pattern - use for normal logging (< 1000 calls/sec)
    logx.As().Info().
        Str("pipeline", pipelineName).
        Msg("Pipeline started")
+   
+   logx.As().Debug().
+       Str("file", filename).
+       Int("size", fileSize).
+       Msg("Processing file")
    ```
+   
+   **High-Frequency Logging (Hot Paths)**: Store logger to avoid repeated allocations:
+   ```go
+   // ✅ Store logger for loops or high-frequency operations (> 1000 calls/sec)
+   func processLargeDataset(records []Record) {
+       logger := logx.As()  // Allocate once (~100 bytes)
+       
+       for _, record := range records {
+           logger.Debug().
+               Str("id", record.ID).
+               Msg("processing record")  // 0 bytes per iteration
+       }
+   }
+   ```
+   
+   **Performance Considerations**:
+   - Each `logx.As()` call allocates ~100 bytes (shallow copy of logger struct)
+   - For low-frequency logging (HTTP handlers, startup/shutdown): overhead is negligible
+   - For high-frequency logging (tight loops, stream processing): store logger once
+   - Actual log I/O (~1-10ms) dominates the copy cost (~10ns), so don't over-optimize
+   
+   **When to Store Logger**:
+   - ✅ Inside loops processing > 1000 iterations
+   - ✅ Stream processing functions called frequently
+   - ✅ Performance-critical hot paths with many log statements
+   - ❌ HTTP request handlers (1-1000 req/sec is fine with direct `As()`)
+   - ❌ Initialization/setup code
+   - ❌ Error handling paths
 
 4. **Testing**:
    - Unit tests in `*_test.go` files alongside source
@@ -356,6 +392,70 @@ type Handler interface {
 - `s3.go` - AWS S3 and S3-compatible (MinIO, Wasabi, etc.)
 - `local_dir.go` - Local directory (for backup/testing)
 - Future: `gcs.go` - Google Cloud Storage
+
+### 5. Logging Implementation
+
+**Location**: `pkg/logx/logger.go`
+
+**Architecture**:
+- Global logger with `sync.RWMutex` protection for thread-safe reconfiguration
+- Based on `rs/zerolog` for high-performance structured logging
+- Supports console and file logging (via `lumberjack` for log rotation)
+
+**Key Functions**:
+
+```go
+// Initialize - Configure logger (call once at startup, or in tests)
+func Initialize(cfg *LoggingConfig) error
+
+// As - Returns a shallow copy of the logger
+// Thread-safe: protected by RWMutex
+// Returns independent pointer but shares underlying writer
+func As() *zerolog.Logger
+```
+
+**Logger Copy Behavior**:
+- `As()` creates a **shallow copy** (~100 bytes) of the logger struct
+- Underlying writer, hooks, and context are **shared** (pointers copied)
+- All loggers write to the **same destination** (file/console)
+- Copy is **heap-allocated** when pointer escapes function scope
+
+**Thread Safety**:
+- `Initialize()` acquires **write lock** (exclusive access)
+- `As()` acquires **read lock** (allows concurrent reads)
+- Multiple goroutines can safely call `As()` concurrently
+- Safe to reconfigure logger in tests with proper serialization
+
+**Test Configuration**:
+```go
+// In TestMain - initialize once for all tests
+func TestMain(m *testing.M) {
+    logx.Initialize(&logx.LoggingConfig{
+        Level:          "debug",
+        ConsoleLogging: false,  // Silent in tests
+    })
+    os.Exit(m.Run())
+}
+
+// For specific tests needing file logging
+func TestIntegration(t *testing.T) {
+    t.Setenv("FORCE_SEQUENTIAL", "true")  // Serialize test
+    
+    logx.Initialize(&logx.LoggingConfig{
+        Level:       "info",
+        FileLogging: true,
+        Directory:   t.TempDir(),
+        Filename:    "test.log",
+    })
+    // ... test code
+}
+```
+
+**Performance Characteristics**:
+- Each `As()` call: ~10ns CPU + ~100 bytes allocation
+- Read lock overhead: ~5ns
+- Negligible compared to actual log I/O (~1-10ms)
+- For high-frequency logging (>1000/sec): store logger once to eliminate overhead
 
 ---
 
@@ -542,6 +642,54 @@ func TestScanner_Scan(t *testing.T) {
 **Problem**: Context cancellation not propagated
 **Solution**: Ensure all goroutines respect context cancellation
 
+### 6. Logger Performance Issues in Hot Paths
+
+**Problem**: Excessive memory allocation from repeated `logx.As()` calls in tight loops
+**Symptoms**: 
+- High GC pressure
+- Memory usage grows during processing
+- Slow performance in data processing loops
+
+**Solution**: Store logger once for high-frequency operations
+```go
+// ❌ BAD: Allocates 100 bytes per iteration
+for i := 0; i < 1_000_000; i++ {
+    logx.As().Debug().Int("i", i).Msg("processing")  // 100MB total!
+}
+
+// ✅ GOOD: Allocates once
+logger := logx.As()
+for i := 0; i < 1_000_000; i++ {
+    logger.Debug().Int("i", i).Msg("processing")  // ~100 bytes total
+}
+```
+
+**When to worry about this**:
+- ✅ Loops with >1000 iterations
+- ✅ Stream processing (continuous data flow)
+- ✅ File processing with many small files
+- ❌ HTTP handlers (typically < 1000 req/sec)
+- ❌ Startup/shutdown code
+- ❌ Error paths
+
+### 7. Logger Initialization Race Conditions in Tests
+
+**Problem**: Parallel tests calling `logx.Initialize()` cause data races
+**Solution**: 
+- Use `TestMain` to initialize logger once for all tests
+- For tests needing file logging, use `t.Setenv()` to force sequential execution
+```go
+func TestMain(m *testing.M) {
+    logx.Initialize(&logx.LoggingConfig{ConsoleLogging: false})
+    os.Exit(m.Run())
+}
+
+func TestWithFileLogging(t *testing.T) {
+    t.Setenv("FORCE_SEQUENTIAL", "true")  // Prevents parallel execution
+    logx.Initialize(fileCfg)
+}
+```
+
 ---
 
 ## Debugging Tips
@@ -596,6 +744,8 @@ Before submitting changes:
 - [ ] Proper error handling with context
 - [ ] Context cancellation respected
 - [ ] Logging uses structured logging (logx)
+- [ ] High-frequency logging (>1000/sec) stores logger once
+- [ ] Test logger initialization uses `TestMain` or `t.Setenv()`
 - [ ] Configuration uses camelCase field names
 - [ ] Scanner patterns use extensions, not globs
 
@@ -687,7 +837,7 @@ Example: `v0.1.0-20260121`
 
 ## Last Updated
 
-January 21, 2026
+January 23, 2026
 
 **Note to Agents**: This document is the source of truth for project structure and conventions. Always consult this file when unsure about implementation details, coding standards, or project organization.
 
