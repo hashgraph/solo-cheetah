@@ -61,9 +61,8 @@ solo-cheetah/
 │   ├── README.md          # Documentation index
 │   ├── GETTING_STARTED.md # Quick start guide
 │   ├── CONFIGURATION.md   # Config reference
-│   ├── COMMAND_LINE_OPTIONS.md # CLI reference
-│   ├── CONFIG_CHECK_INTERVAL.md # Hot reload guide
-│   ├── TROUBLESHOOTING.md # Common issues
+│   ├── COMMAND_LINE_OPTIONS.md # CLI reference (includes hot reload)
+│   ├── ARCHITECTURE.md    # System architecture
 │   └── DEVELOPMENT.md     # Developer guide
 ├── .github/               # GitHub configuration
 ├── Taskfile.yaml          # Task automation (build, test, run)
@@ -545,9 +544,9 @@ go run ./cmd/cheetah upload --config test/config/.cheetah/cheetah-local.yaml
 | User guide | `docs/GETTING_STARTED.md` | Quick start for new users |
 | Config reference | `docs/CONFIGURATION.md` | Complete config documentation |
 | CLI reference | `docs/COMMAND_LINE_OPTIONS.md` | All command-line flags |
-| Troubleshooting | `docs/TROUBLESHOOTING.md` | Common issues and solutions |
+| Architecture | `docs/ARCHITECTURE.md` | System design and components |
 | Developer guide | `docs/DEVELOPMENT.md` | Building, testing, contributing |
-| API/Agent guide | `.AGENT.md` | This file |
+| API/Agent guide | `AGENT.md` | This file |
 
 ### Documentation Standards
 
@@ -830,14 +829,14 @@ Example: `v0.1.0-20260121`
 - **[docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)** - Comprehensive architecture guide
 - **[docs/GETTING_STARTED.md](./docs/GETTING_STARTED.md)** - User quick start
 - **[docs/CONFIGURATION.md](./docs/CONFIGURATION.md)** - Configuration reference
+- **[docs/COMMAND_LINE_OPTIONS.md](./docs/COMMAND_LINE_OPTIONS.md)** - CLI flags reference
 - **[docs/DEVELOPMENT.md](./docs/DEVELOPMENT.md)** - Development guide
-- **[docs/TROUBLESHOOTING.md](./docs/TROUBLESHOOTING.md)** - Common issues
 
 ---
 
 ## Last Updated
 
-January 23, 2026
+January 24, 2026
 
 **Note to Agents**: This document is the source of truth for project structure and conventions. Always consult this file when unsure about implementation details, coding standards, or project organization.
 

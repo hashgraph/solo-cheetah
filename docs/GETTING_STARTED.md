@@ -1,15 +1,193 @@
 # Getting Started with Solo Cheetah
 
-## What is Solo Cheetah?
+**Welcome!** This guide will take you from installation to running your first pipeline in minutes.
 
-Solo Cheetah is a fast and efficient file uploader that automatically monitors directories, processes files, and uploads them to cloud storage. It's designed for high-throughput data pipelines with features like:
+## Table of Contents
 
-- 🚀 **High Performance** - Parallel processing with configurable workers
-- 🔄 **Hot Reload** - Update configuration without restarting
-- 📦 **Multiple Storage** - S3, GCS, Local Directory support
-- 🔍 **Smart Matching** - Flexible file pattern matching
-- ⚡ **Reliable** - Built-in retry logic and error handling
-- 📊 **Observable** - Comprehensive logging and monitoring
+- [Understanding Marker Files](#understanding-marker-files)
+- [Quick Start](#quick-start)
+  - [Installation](#installation)
+  - [Your First Pipeline](#your-first-pipeline)
+  - [See It In Action](#see-it-in-action)
+- [Understanding the Workflow](#understanding-the-workflow)
+- [Key Concepts](#key-concepts)
+  - [Pipelines](#pipelines)
+  - [Scanner](#scanner)
+  - [Processor](#processor)
+  - [Storage](#storage)
+- [Common Use Cases](#common-use-cases)
+  - [Backup Local Files to Cloud](#1-backup-local-files-to-cloud)
+  - [Stream Processing](#2-stream-processing)
+  - [Multi-Destination Upload](#3-multi-destination-upload)
+- [Configuration Hot Reload](#configuration-hot-reload)
+- [Monitoring and Logs](#monitoring-and-logs)
+- [Performance Tuning](#performance-tuning)
+- [Docker Deployment](#docker-deployment)
+- [Next Steps](#next-steps)
+
+---
+
+## Understanding Marker Files
+
+Before diving into the Quick Start, it's important to understand the **marker file concept** - the core mechanism that makes Cheetah safe and reliable.
+
+### What is a Marker File?
+
+A **marker file** is a small trigger file that signals "data is ready for upload." It solves a critical problem: **How do you know when large data files are completely written and safe to upload?**
+
+**Naming Convention:** A marker file must have the **same base name** as its data files, just with a different extension.
+
+**Examples:**
+```
+Data file:   data.log          → Marker file: data.marker
+Data file:   record.stream.rcd → Marker file: record.stream.rcd_sig
+Data file:   file.text.csv     → Marker file: file.text.marker
+```
+
+The base name can contain dots - the marker preserves the entire name and only changes the extension.
+
+### The Problem Cheetah Solves
+
+When systems write large data files:
+1. Writing may take seconds or minutes
+2. Multiple related files may need to be written
+3. Starting upload too early can capture incomplete data
+4. Incomplete uploads cause data corruption
+
+**Without marker files:**
+```
+System starts writing data.log (5GB)
+    ↓
+Cheetah sees data.log and starts uploading
+    ↓
+❌ Upload captures incomplete file!
+```
+
+**With marker files:**
+```
+System writes data.log (5GB)
+    ↓
+System writes data_01.log (3GB)
+    ↓
+System writes data_02.log (2GB)
+    ↓
+All data files complete
+    ↓
+System writes data.log.marker (trigger)
+    ↓
+Cheetah sees marker, knows data is ready
+    ↓
+✅ Uploads all complete files safely
+```
+
+### How It Works
+
+#### Step 1: System Writes Data Files
+Your application writes data files to disk:
+```bash
+/data/
+  ├── record_2024-01-24.rcd.gz      # Data file 1 (large)
+  ├── record_2024-01-24_01.rcd.gz   # Data file 2 (related)
+  └── record_2024-01-24_02.rcd.gz   # Data file 3 (related)
+```
+
+#### Step 2: System Writes Marker File
+After all data files are flushed, system writes a marker file:
+```bash
+/data/
+  ├── record_2024-01-24.rcd.gz
+  ├── record_2024-01-24_01.rcd.gz
+  ├── record_2024-01-24_02.rcd.gz
+  └── record_2024-01-24.rcd_sig     # ← Marker file (trigger)
+```
+
+#### Step 3: Cheetah Detects Marker
+Cheetah scans for marker files (`.rcd_sig` in this example):
+```yaml
+scanner:
+  directory: /data
+  pattern: ".rcd_sig"    # Look for marker files only
+```
+
+#### Step 4: Cheetah Finds Related Files
+Using file matchers, Cheetah finds files related to the marker:
+```yaml
+fileMatcherConfigs:
+  - matcherType: basic
+    patterns: [".rcd.gz", ".rcd_sig"]      # Files with same name
+  - matcherType: sequential
+    patterns: ["{{.markerName}}_##.rcd.gz"]  # Numbered files
+```
+
+Result: Cheetah finds all 4 files (3 data + 1 marker)
+
+#### Step 5: Cheetah Uploads All Files
+All related files uploaded to storage (S3, GCS, etc.)
+
+#### Step 6: Cheetah Cleans Up
+After successful upload, Cheetah deletes:
+- ✅ The marker file
+- ✅ All uploaded data files
+
+Your disk is clean and ready for the next batch!
+
+### File Naming Patterns
+
+Cheetah supports two file matcher types:
+
+**1. Basic Matcher** - Same name, different extensions
+```
+Marker:     data.rcd_sig
+Candidates: data.rcd.gz, data.rcd_sig
+
+Or with dots in name:
+Marker:     record.stream.rcd_sig
+Candidates: record.stream.rcd.gz, record.stream.rcd_sig
+```
+
+**2. Sequential Matcher** - Numbered files
+```
+Marker:     data.rcd_sig
+Candidates: data_01.rcd.gz, data_02.rcd.gz, data_03.rcd.gz, ...
+
+Or with dots in name:
+Marker:     record.stream.rcd_sig
+Candidates: record.stream_01.rcd.gz, record.stream_02.rcd.gz, ...
+```
+
+**Important:** The marker file must have the same base name (including any dots) as the data files, just with a different extension.
+
+You can use both matchers together to handle complex scenarios!
+
+### Key Benefits
+
+✅ **Safety** - Never upload incomplete files  
+✅ **Atomicity** - All related files uploaded together  
+✅ **Cleanup** - Automatic deletion after upload  
+✅ **Flexibility** - Works with any file naming pattern  
+✅ **Reliability** - System decides when data is ready  
+
+### Real-World Example
+
+**Scenario:** Blockchain node writes record stream files
+
+```bash
+# Node writes record files (takes 30 seconds)
+2024-01-24T10:00:00  Writing 2024-01-24T10_00_00.123456Z.rcd (5GB)
+2024-01-24T10:00:15  Writing sidecar files _01.rcd.gz, _02.rcd.gz...
+2024-01-24T10:00:30  All files written and flushed
+
+# Node writes marker to signal completion
+2024-01-24T10:00:31  Writing 2024-01-24T10_00_00.123456Z.rcd_sig (0 bytes)
+
+# Cheetah detects marker and uploads everything
+2024-01-24T10:00:32  Cheetah: Found marker, uploading 5 files
+2024-01-24T10:00:45  Cheetah: Upload complete, cleaning up
+```
+
+**Result:** Perfect synchronization between data writer and uploader!
+
+---
 
 ## Quick Start
 
@@ -38,7 +216,7 @@ pipelines:
     description: Upload log files to S3
     scanner:
       directory: /var/log/myapp
-      pattern: ".log"
+      pattern: ".marker"
       interval: 30s
       batch_size: 100
     processor:
@@ -46,7 +224,7 @@ pipelines:
       flush_delay: 5s
       fileMatcherConfigs:
         - matcherType: basic
-          patterns: [".log"]
+          patterns: [".log", ".csv", ".txt", ".marker"]
       storage:
         s3:
           enabled: true
@@ -76,9 +254,9 @@ cheetah upload --config config.yaml
 
 That's it! Cheetah will now:
 - Scan `/var/log/myapp` every 30 seconds
-- Find files matching `*.log`
+- Find files matching `.marker`
 - Process them in parallel with 2 processors
-- Upload to S3 bucket `my-logs-bucket`
+- Upload all candidate files (`.log`, `.csv`, `.txt`, `.maker`) to S3 bucket `my-logs-bucket`
 
 ### See It In Action
 
@@ -89,6 +267,91 @@ That's it! Cheetah will now:
 2026-01-21T10:00:30Z INFO Processing batch files=12 pipeline=my-first-pipeline
 2026-01-21T10:00:35Z INFO Upload complete bytes=1048576 duration=5s file=app.log
 ```
+
+---
+
+## Understanding the Workflow
+
+```
+┌─────────────┐
+│   Scanner   │ ──> Monitors directory for marker files (e.g., .rcd_sig)
+└──────┬──────┘
+       │ Finds batch of marker files
+       ▼
+┌─────────────┐
+│  Processor  │ ──> Processes N marker files in parallel
+│             │     For each marker, uses file matchers to find:
+│ File        │       • basic matcher: files by extension
+│ Matchers    │       • sequential matcher: numbered files
+└──────┬──────┘
+       │ All matched files
+       ▼
+┌─────────────┐
+│   Storage   │ ──> Uploads to M storage backends in parallel
+│             │     (S3, GCS, Local Directory)
+└─────────────┘
+```
+
+---
+
+## Key Concepts
+
+### Pipelines
+A pipeline is an end-to-end data flow. You can run multiple pipelines simultaneously.
+
+```yaml
+pipelines:
+  - name: logs-pipeline     # Pipeline 1
+    # ... configuration
+  - name: data-pipeline     # Pipeline 2
+    # ... configuration
+```
+
+### Scanner
+Monitors directories and finds **marker files** based on extension.
+
+```yaml
+scanner:
+  directory: /data          # Where to scan
+  pattern: ".rcd_sig"      # Marker file extension to find
+  interval: 30s            # How often to scan
+  batchSize: 100           # Marker files per batch
+```
+
+**How it works:**
+- The scanner looks for **marker files** (trigger files) that signal data is ready for upload
+- See [Understanding Marker Files](#understanding-marker-files) for the complete concept
+- Once a marker is found, the processor uses file matchers to find related data files
+- All related files are uploaded together, then the marker and data files are deleted
+
+### Processor
+Handles file processing with parallel workers and file matchers.
+
+```yaml
+processor:
+  maxProcessors: 4         # 4 parallel workers
+  fileMatcherConfigs:      # Find files related to each marker
+    - matcherType: basic
+      patterns: [".rcd.gz", ".rcd_sig"]
+    - matcherType: sequential
+      patterns: ["sidecar/{{.markerName}}_##.rcd.gz"]
+```
+
+**File Matchers**: For each marker file, the processor uses configured matchers to find related files:
+- **basic**: Matches by extension (e.g., `data.rcd.gz`, `data.rcd_sig`)
+- **sequential**: Matches numbered files (e.g., `sidecar/data_01.rcd.gz`, `sidecar/data_02.rcd.gz`, ...)
+
+### Storage
+Where files are uploaded (S3, GCS, Local Directory).
+
+```yaml
+storage:
+  s3:
+    enabled: true
+    bucket: my-bucket
+```
+
+---
 
 ## Common Use Cases
 
@@ -159,80 +422,7 @@ pipelines:
           path: /backup/data
 ```
 
-## Understanding the Workflow
-
-```
-┌─────────────┐
-│   Scanner   │ ──> Monitors directory for marker files (e.g., .rcd_sig)
-└──────┬──────┘
-       │ Finds batch of marker files
-       ▼
-┌─────────────┐
-│  Processor  │ ──> Processes N marker files in parallel
-│             │     For each marker, uses file matchers to find:
-│ File        │       • basic matcher: files by extension
-│ Matchers    │       • sequential matcher: numbered files
-└──────┬──────┘
-       │ All matched files
-       ▼
-┌─────────────┐
-│   Storage   │ ──> Uploads to M storage backends in parallel
-│             │     (S3, GCS, Local Directory)
-└─────────────┘
-```
-
-## Key Concepts
-
-### Pipelines
-A pipeline is an end-to-end data flow. You can run multiple pipelines simultaneously.
-
-```yaml
-pipelines:
-  - name: logs-pipeline     # Pipeline 1
-    # ... configuration
-  - name: data-pipeline     # Pipeline 2
-    # ... configuration
-```
-
-### Scanner
-Monitors directories and finds **marker files** based on extension.
-
-```yaml
-scanner:
-  directory: /data          # Where to scan
-  pattern: ".rcd_sig"      # Marker file extension to find
-  interval: 30s            # How often to scan
-  batchSize: 100           # Marker files per batch
-```
-
-**Note**: The scanner looks for marker files (trigger files) that indicate data is ready to be processed.
-
-### Processor
-Handles file processing with parallel workers and file matchers.
-
-```yaml
-processor:
-  maxProcessors: 4         # 4 parallel workers
-  fileMatcherConfigs:      # Find files related to each marker
-    - matcherType: basic
-      patterns: [".rcd.gz", ".rcd_sig"]
-    - matcherType: sequential
-      patterns: ["sidecar/{{.markerName}}_##.rcd.gz"]
-```
-
-**File Matchers**: For each marker file, the processor uses configured matchers to find related files:
-- **basic**: Matches by extension (e.g., `data.rcd.gz`, `data.rcd_sig`)
-- **sequential**: Matches numbered files (e.g., `sidecar/data_01.rcd.gz`, `sidecar/data_02.rcd.gz`, ...)
-
-### Storage
-Where files are uploaded (S3, GCS, Local Directory).
-
-```yaml
-storage:
-  s3:
-    enabled: true
-    bucket: my-bucket
-```
+---
 
 ## Configuration Hot Reload
 
@@ -323,26 +513,9 @@ processor:
   interval: 5s            # Frequent scans
 ```
 
-## Next Steps
-
-1. **Read the Configuration Guide**: [CONFIGURATION.md](./CONFIGURATION.md)
-2. **Explore Command Line Options**: [COMMAND_LINE_OPTIONS.md](./COMMAND_LINE_OPTIONS.md)
-3. **Learn About Hot Reload**: [CONFIG_CHECK_INTERVAL.md](./CONFIG_CHECK_INTERVAL.md)
-4. **Troubleshoot Issues**: [TROUBLESHOOTING.md](./TROUBLESHOOTING.md)
-
-## Getting Help
-
-- 📖 Documentation: [docs/](./docs/)
-- 🐛 Issues: [GitHub Issues](https://github.com/hashgraph/solo-cheetah/issues)
-- 💬 Discussions: [GitHub Discussions](https://github.com/hashgraph/solo-cheetah/discussions)
-
 ## Example Configurations
 
-Check the `examples/` directory for ready-to-use configurations:
-- `simple-s3.yaml` - Basic S3 upload
-- `multi-pipeline.yaml` - Multiple pipelines
-- `production.yaml` - Production-ready setup
-- `development.yaml` - Development environment
+Check the `test/config/.cheetah/` directory for configuration examples.
 
 ## Quick Reference
 
@@ -361,11 +534,61 @@ cheetah --help
 cheetah upload --help
 ```
 
+---
+
+## Docker Deployment
+
+### Running Cheetah with Docker
+
+**Prerequisites:**
+- Docker installed and running
+- 2 terminal windows
+
+#### Quick Docker Setup
+
+**Terminal 1 - Start MinIO:**
+```bash
+docker network create cheetah
+docker run --rm --network=cheetah --name minio \
+  -p 9000:9000 -p 9001:9001 \
+  -e "MINIO_ROOT_USER=solo-cheetah" \
+  -e "MINIO_ROOT_PASSWORD=changeme" \
+  minio/minio server /data --console-address ":9001"
+```
+
+**Terminal 2 - Run Cheetah:**
+```bash
+# Prepare directories and test files
+mkdir -p /tmp/solo-cheetah/data/recordStreams /tmp/solo-cheetah/logs
+echo "test" > /tmp/solo-cheetah/data/recordStreams/test.rcd
+echo "test" > /tmp/solo-cheetah/data/recordStreams/test.rcd_sig
+
+# Download config (or create your own)
+curl -o cheetah.yaml https://raw.githubusercontent.com/hashgraph/solo-cheetah/main/test/config/.cheetah/cheetah-container.yaml
+
+# Run Cheetah container
+export CHEETAH_VERSION=0.1.0-20260124
+docker run -it --rm --network=cheetah \
+  -e S3_ENDPOINT=minio:9000 \
+  -e S3_ACCESS_KEY=solo-cheetah \
+  -e S3_SECRET_KEY=changeme \
+  -v $(pwd)/cheetah.yaml:/app/config/cheetah.yaml \
+  -v /tmp/solo-cheetah/data:/app/data \
+  -v /tmp/solo-cheetah/logs:/app/logs \
+  ghcr.io/hashgraph/solo-cheetah/cheetah:${CHEETAH_VERSION} \
+  upload --config /app/config/cheetah.yaml
+```
+
+**Verify:** Check http://localhost:9001 (MinIO Console) - login: `solo-cheetah` / `changeme`
+
+**More details:** See [README.md - Using Docker Image](../README.md#using-docker-image) section for complete Docker setup with verification steps and troubleshooting.
+
+---
+
 ## Related Documentation
 - [CONFIGURATION.md](./CONFIGURATION.md) - Complete configuration reference
-- [COMMAND_LINE_OPTIONS.md](./COMMAND_LINE_OPTIONS.md) - All CLI flags and options
-- [CONFIG_CHECK_INTERVAL.md](./CONFIG_CHECK_INTERVAL.md) - Hot reload settings
-- [TROUBLESHOOTING.md](./TROUBLESHOOTING.md) - Common issues and solutions
+- [COMMAND_LINE_OPTIONS.md](./COMMAND_LINE_OPTIONS.md) - All CLI flags including hot reload
+- [ARCHITECTURE.md](./ARCHITECTURE.md) - System architecture and design
 
 Happy uploading! 🚀
 

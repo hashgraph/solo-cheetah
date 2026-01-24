@@ -1,5 +1,30 @@
 # Configuration Guide
 
+## Table of Contents
+
+- [Overview](#overview)
+- [Quick Start](#quick-start)
+  - [Basic Configuration](#basic-configuration)
+- [Configuration Structure](#configuration-structure)
+  - [Pipelines](#pipelines)
+  - [Scanner Configuration](#scanner-configuration)
+  - [Processor Configuration](#processor-configuration)
+  - [Storage Configuration](#storage-configuration)
+  - [Multiple Pipelines](#multiple-pipelines)
+- [Best Practices](#best-practices)
+  - [Performance Tuning](#performance-tuning)
+  - [Resource Management](#resource-management)
+  - [Error Handling](#error-handling)
+  - [Security](#security)
+- [Environment Variables](#environment-variables)
+- [Configuration Hot Reload](#configuration-hot-reload)
+- [Validation](#validation)
+- [Troubleshooting](#troubleshooting)
+- [Examples](#examples)
+- [Related Documentation](#related-documentation)
+
+---
+
 ## Overview
 Solo Cheetah uses a YAML configuration file to define pipelines, scanners, processors, and storage backends. This guide explains all configuration options and best practices.
 
@@ -300,7 +325,7 @@ export CONFIG_PATH=/etc/cheetah/config.yaml
 
 ## Configuration Hot Reload
 
-Changes to the configuration file are automatically detected and applied without restart. See [CONFIG_CHECK_INTERVAL.md](./CONFIG_CHECK_INTERVAL.md) for details.
+Changes to the configuration file are automatically detected and applied without restart. See [COMMAND_LINE_OPTIONS.md](./COMMAND_LINE_OPTIONS.md) (`--config-check-interval` flag) for details.
 
 ### What Can Be Reloaded?
 ✅ Pipeline settings (enabled, intervals, batch sizes)  
@@ -345,15 +370,12 @@ yamllint config.yaml
 
 ## Examples
 
-See the `examples/` directory for complete configuration examples:
-- `simple-s3.yaml` - Basic S3 upload
-- `multi-storage.yaml` - Multiple storage backends
-- `advanced-matchers.yaml` - Complex file matching
-- `production.yaml` - Production-ready configuration
+See the `test/config/.cheetah/` directory for configuration examples:
+- `cheetah-container.yaml` - Configuration for running cheetah inside a container with paths pointing to mounted volumes
+- `cheetah-local.yaml` - Configuration for running cheetah in the terminal with paths pointing to local directories 
 
 ## Related Documentation
-- [CONFIG_CHECK_INTERVAL.md](./CONFIG_CHECK_INTERVAL.md) - Hot reload settings
-- [COMMAND_LINE_OPTIONS.md](./COMMAND_LINE_OPTIONS.md) - CLI flags
-- [GETTING_STARTED.md](./GETTING_STARTED.md) - Quick start guide
-- [TROUBLESHOOTING.md](./TROUBLESHOOTING.md) - Common issues and solutions
+- [COMMAND_LINE_OPTIONS.md](./COMMAND_LINE_OPTIONS.md) - CLI flags including `--config-check-interval`
+- [GETTING_STARTED.md](./GETTING_STARTED.md) - Quick start guide with hot reload
+- [ARCHITECTURE.md](./ARCHITECTURE.md) - System architecture
 

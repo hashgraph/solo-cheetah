@@ -1,5 +1,33 @@
 # Command Line Options
 
+## Table of Contents
+
+- [Overview](#overview)
+- [Basic Usage](#basic-usage)
+- [Global Flags](#global-flags)
+  - [`--config`, `-c` (Required)](#--config--c-required)
+  - [`--config-check-interval` (Optional)](#--config-check-interval-optional)
+  - [`--poll` (Optional)](#--poll-optional)
+- [Command: `upload`](#command-upload)
+  - [Examples](#examples)
+- [Environment Variables](#environment-variables)
+- [Exit Codes](#exit-codes)
+- [Signal Handling](#signal-handling)
+  - [SIGINT (Ctrl+C)](#sigint-ctrlc)
+  - [SIGTERM](#sigterm)
+- [Combining Flags](#combining-flags)
+- [Help and Version](#help-and-version)
+- [Advanced Usage](#advanced-usage)
+  - [Running in Background](#running-in-background)
+  - [Running with Docker](#running-with-docker)
+  - [Running with Process Manager](#running-with-process-manager)
+- [Troubleshooting](#troubleshooting)
+- [Best Practices](#best-practices)
+- [Examples by Use Case](#examples-by-use-case)
+- [Related Documentation](#related-documentation)
+
+---
+
 ## Overview
 Solo Cheetah provides a command-line interface with various options to control behavior and configuration.
 
@@ -25,21 +53,61 @@ cheetah upload -c config.yaml
 ---
 
 ### `--config-check-interval` (Optional)
-Sets how often to check for configuration file changes.
+Sets how often to check for configuration file changes and automatically reload them.
 
 ```bash
 cheetah upload --config config.yaml --config-check-interval 1m
 ```
 
 **Default**: `30s`  
-**Format**: Duration string (`10s`, `30s`, `1m`, `5m`, `1h`)  
-**Examples**:
-- `10s` - Check every 10 seconds (testing)
-- `30s` - Default, good balance
-- `1m` - Check every minute (production)
-- `5m` - Check every 5 minutes (stable configs)
+**Format**: Duration string (Go duration format)
 
-**See**: [CONFIG_CHECK_INTERVAL.md](./CONFIG_CHECK_INTERVAL.md) for detailed guide
+**Supported Formats:**
+- `s` - seconds (e.g., `10s`, `30s`, `45s`)
+- `m` - minutes (e.g., `1m`, `5m`, `30m`)
+- `h` - hours (e.g., `1h`, `2h`, `24h`)
+- Combined: `1h30m`, `2m30s`
+
+**How It Works:**
+1. Checks config file at specified interval
+2. Detects changes via modification time and content hash (SHA256)
+3. Logs: "Configuration change detected, applying changes..."
+4. Stops all pipelines gracefully
+5. Reloads configuration
+6. Restarts pipelines with new config
+7. No application downtime
+
+**Recommendations:**
+
+| Environment | Interval | Reason |
+|-------------|----------|---------|
+| **Production** | `30s` to `1m` | Good balance of responsiveness and overhead |
+| **Stable Production** | `5m` to `10m` | Rare config changes, reduce overhead |
+| **Development** | `10s` to `30s` | Fast feedback for testing |
+| **Testing** | `1s` to `5s` | Rapid iteration (use sparingly) |
+| **High-Volume** | `1m` to `5m` | Reduce file system overhead |
+
+**Performance Impact:**
+
+| Interval | Checks/Hour | System Impact |
+|----------|-------------|---------------|
+| `10s` | 360 | High |
+| `30s` | 120 | Medium (default) |
+| `1m` | 60 | Low |
+| `5m` | 12 | Very Low |
+
+**Error Handling:**
+```bash
+# Invalid duration
+cheetah upload --config config.yaml --config-check-interval invalid
+# Error: invalid config-check-interval 'invalid': time: invalid duration "invalid"
+
+# Zero or negative
+cheetah upload --config config.yaml --config-check-interval 0s
+# Error: invalid config-check-interval '0s': interval must be positive
+```
+
+⚠️ **Do not use intervals < 10s in production** - May cause excessive file system checks
 
 ---
 
@@ -310,7 +378,6 @@ cheetah upload \
 
 ## Related Documentation
 - [CONFIGURATION.md](./CONFIGURATION.md) - Config file format
-- [CONFIG_CHECK_INTERVAL.md](./CONFIG_CHECK_INTERVAL.md) - Hot reload details
-- [GETTING_STARTED.md](./GETTING_STARTED.md) - Quick start guide
-- [TROUBLESHOOTING.md](./TROUBLESHOOTING.md) - Common issues
+- [GETTING_STARTED.md](./GETTING_STARTED.md) - Quick start guide with hot reload examples
+- [ARCHITECTURE.md](./ARCHITECTURE.md) - System architecture
 

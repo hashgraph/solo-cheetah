@@ -133,6 +133,18 @@ files      parallel   storage
 
 **Purpose**: Discovers marker files that trigger processing
 
+**What are Marker Files?**
+Marker files are trigger files that signal "data is ready for upload." They solve the critical problem of knowing when large data files are completely written and safe to upload.
+
+**Key Concept**: The marker file must have the **same base name** (including any dots) as its data files, just with a different extension.
+
+**Examples:**
+```
+Data file:   data.log          → Marker file: data.marker
+Data file:   record.stream.rcd → Marker file: record.stream.rcd_sig
+Data file:   file.text.csv     → Marker file: file.text.marker
+```
+
 **Responsibilities:**
 - Monitors configured directory recursively
 - Finds files matching configured extension pattern
@@ -173,6 +185,7 @@ scanner:
 - For each marker file:
   - Uses file matchers to find related files
   - Uploads found files to storage backends
+  - **Deletes marker file and uploaded data files after successful upload**
 - Implements retry logic with exponential backoff
 - Tracks processing statistics
 
@@ -197,6 +210,7 @@ processor:
    - Run file matchers
    - Collect all matched files
    - Upload to storage backends
+   - If successful: delete marker and uploaded files
    - Retry on failure
 3. Wait for all workers to complete
 4. Report results
@@ -229,34 +243,217 @@ patterns: [".rcd.gz", ".rcd_sig"]
 - Marker: `data.rcd_sig`
 - Finds: `data.rcd.gz`, `data.rcd_sig` (if they exist)
 
-#### b. Sequential Matcher (`sequential_file_matcher.go`)
+**Important:** Marker file must have same base name (including dots) as data files.
+```
+Data:   record.stream.rcd → Marker: record.stream.rcd_sig ✅
+Data:   record.stream.rcd → Marker: record.rcd_sig ❌ Wrong!
+```
+
+#### b. Glob Matcher (`glob_file_matcher.go`)
+
+**Purpose:** Flexible pattern matching using glob patterns and templates
 
 **Algorithm:**
 ```
-For marker file: "2024-01-01_12-00-00.rcd_sig"
-For pattern: "sidecar/{{.markerName}}_##.rcd.gz"
-  1. Extract marker name: "2024-01-01_12-00-00"
-  2. Replace {{.markerName}}: "sidecar/2024-01-01_12-00-00_##.rcd.gz"
-  3. Start from sequence 1:
-     - Try "sidecar/2024-01-01_12-00-00_01.rcd.gz"
-     - If exists, add to results, try 02
-     - If doesn't exist, STOP (no gap checking)
-  4. Return all found files
+For marker file: "test_marker.rcd_sig" in directory "/data"
+For each pattern:
+  1. Check if pattern is a file extension (starts with ".")
+     - If yes: treat like basic matcher (combine with marker name)
+     - If no: treat as template pattern
+  2. For template patterns:
+     - Replace {{.markerName}} with marker base name
+     - Construct full path from marker directory
+  3. Walk directory tree and match files against glob pattern
+  4. Return all matching files (deduplicated)
 ```
 
-**Placeholder Syntax:**
-- `#` - Single digit (1-9)
-- `##` - Two digits with zero padding (01-99)
-- `###` - Three digits with zero padding (001-999)
+**Pattern Types:**
+
+1. **File Extension Pattern (like basic matcher):**
+   ```yaml
+   patterns: [".rcd.gz", ".rcd_sig"]
+   ```
+   - Marker: `/data/test.rcd_sig`
+   - Finds: `/data/test.rcd.gz`, `/data/test.rcd_sig`
+
+2. **Template Pattern with Wildcards:**
+   ```yaml
+   patterns: ["sidecar/{{.markerName}}_*.gz"]
+   ```
+   - Marker: `/data/test.rcd_sig`
+   - Template resolves to: `sidecar/test_*gz`
+   - Finds: `sidecar/test_01.gz`, `sidecar/test_02.gz`, `sidecar/test_99.gz`, etc.
+   - **Note:** Finds ALL matching files (no gap checking, unlike sequential matcher)
+
+3. **Glob Pattern with Character Classes:**
+   ```yaml
+   patterns: ["sidecar/{{.markerName}}_[0-9]*.gz"]
+   ```
+   - Matches: `test_1.gz`, `test_99.gz`, `test_01.gz`, `test_099.gz`, etc.
+   - `*` matches any sequence of characters
+   - `[0-9]` matches single digit
+
+4. **Specific Patterns:**
+   ```yaml
+   patterns: ["sidecar/{{.markerName}}_0*.gz"]
+   ```
+   - Matches: Files starting with 0 (e.g., `test_01.gz`, `test_099.gz`)
+   - Does NOT match: `test_1.gz`, `test_2.gz`
+
+**Template Variable:**
 - `{{.markerName}}` - Marker filename without extension
+
+**Key Differences from Sequential Matcher:**
+- ✅ Finds ALL matching files (no stopping at gaps)
+- ✅ Supports wildcards (`*`, `?`) and character classes (`[0-9]`)
+- ✅ More flexible but less predictable than sequential
+- ❌ Doesn't guarantee ordered sequence
+- ❌ No gap detection
 
 **Example:**
 ```yaml
-patterns: ["sidecar/{{.markerName}}_##.rcd.gz"]
+patterns: ["{{.markerName}}.rcd.gz", "sidecar/{{.markerName}}_*.gz"]
 ```
 - Marker: `data.rcd_sig`
-- Finds: `sidecar/data_01.rcd.gz`, `sidecar/data_02.rcd.gz`, ...
-- Stops at first missing file (no gaps allowed)
+- Finds: 
+  - `data.rcd.gz`
+  - `sidecar/data_1.gz`
+  - `sidecar/data_2.gz`  
+  - `sidecar/data_99.gz`
+  - `sidecar/data_01.gz` (if exists)
+  - All other matching files in directory tree
+
+#### c. Sequential Matcher (`sequential_file_matcher.go`)
+
+**Purpose:** Find sequentially numbered files with gap detection
+
+**Algorithm:**
+```
+For marker file: "test_marker.rcd_sig"
+For pattern: "sidecar/{{.markerName}}_##.rcd.gz"
+  1. Extract marker name: "test_marker"
+  2. Replace {{.markerName}}: "sidecar/test_marker_##.rcd.gz"
+  3. Replace ## with format string: "sidecar/test_marker_%02d.rcd.gz"
+  4. Start from sequence 1:
+     - Try "sidecar/test_marker_01.rcd.gz" (i=1)
+     - If exists, add to results, increment to 2
+     - Try "sidecar/test_marker_02.rcd.gz" (i=2)
+     - If exists, add to results, increment to 3
+     - Try "sidecar/test_marker_03.rcd.gz" (i=3)
+     - If doesn't exist, STOP immediately
+  5. Return all found files in order
+```
+
+**Placeholder Syntax:**
+- `#` - Single digit with NO padding (1-9)
+  - Example: `file_#.gz` → `file_1.gz`, `file_2.gz`, ..., `file_9.gz`
+- `##` - Two digits with ZERO padding (01-99)
+  - Example: `file_##.gz` → `file_01.gz`, `file_02.gz`, ..., `file_99.gz`
+- `###` - Three digits with ZERO padding (001-999)
+  - Example: `file_###.gz` → `file_001.gz`, `file_002.gz`, ..., `file_999.gz`
+- `{{.markerName}}` - Marker filename without extension
+
+**Key Behavior - Gap Detection:**
+- ✅ Stops at FIRST missing file (no gaps allowed)
+- ✅ Guarantees ordered sequence
+- ✅ Predictable file set
+- ❌ Won't find files after a gap
+
+**Example 1 - With Gap:**
+```yaml
+patterns: ["sidecar/{{.markerName}}_##.rcd.gz"]
+```
+
+Files on disk:
+```
+sidecar/data_01.rcd.gz  ✓ Found
+sidecar/data_02.rcd.gz  ✓ Found  
+sidecar/data_03.rcd.gz  ✗ MISSING - STOP HERE
+sidecar/data_04.rcd.gz  ✗ Not checked
+sidecar/data_05.rcd.gz  ✗ Not checked
+```
+
+Result: Only finds `data_01.rcd.gz`, `data_02.rcd.gz`
+
+**Example 2 - No Gap:**
+```yaml
+patterns: ["{{.markerName}}_#.gz"]
+```
+
+Files on disk:
+```
+data_1.gz  ✓ Found
+data_2.gz  ✓ Found
+data_3.gz  ✓ Found
+data_4.gz  ✗ MISSING - STOP HERE
+```
+
+Result: Finds `data_1.gz`, `data_2.gz`, `data_3.gz`
+
+**Example 3 - Multiple Patterns:**
+```yaml
+patterns: 
+  - "{{.markerName}}.rcd.gz"           # Non-sequential (no # placeholder)
+  - "sidecar/{{.markerName}}_##.gz"    # Sequential
+```
+
+Result:
+- First pattern: Checks `data.rcd.gz` once (if exists)
+- Second pattern: Checks `sidecar/data_01.gz`, `sidecar/data_02.gz`, ... until gap
+
+**When to Use:**
+- ✅ Files must be in strict sequence (01, 02, 03, ...)
+- ✅ Missing file indicates incomplete data
+- ✅ Need predictable, ordered results
+- ❌ Don't use if files might have gaps in numbering
+
+---
+
+#### File Matcher Comparison
+
+| Feature | Basic | Glob | Sequential |
+|---------|-------|------|------------|
+| **Pattern Type** | File extensions | Glob patterns + templates | Sequential numbers |
+| **Use Case** | Simple files | Flexible matching | Ordered sequences |
+| **Gap Handling** | N/A | Finds all matches | Stops at first gap |
+| **Wildcards** | ❌ No | ✅ Yes (`*`, `?`, `[0-9]`) | ❌ No (uses `#` placeholders) |
+| **Ordering** | Unordered | Unordered | ✅ Ordered (1, 2, 3, ...) |
+| **Predictability** | ✅ High | ⚠️ Medium | ✅ High |
+| **Template Support** | ❌ No | ✅ Yes | ✅ Yes |
+| **Performance** | ✅ Fast (single check) | ⚠️ Slower (walks tree) | ✅ Fast (checks sequentially) |
+
+**Choosing the Right Matcher:**
+
+**Use Basic Matcher when:**
+- ✅ Files have same name, different extensions
+- ✅ Example: `data.rcd.gz`, `data.rcd_sig`
+- ✅ Simple, predictable file sets
+
+**Use Glob Matcher when:**
+- ✅ Need flexible pattern matching
+- ✅ Files might have gaps in numbering
+- ✅ Example: `data_1.gz`, `data_2.gz`, `data_99.gz` (no 3-98)
+- ⚠️ Less predictable (depends on what's on disk)
+
+**Use Sequential Matcher when:**
+- ✅ Files are strictly numbered in sequence
+- ✅ Gap indicates incomplete/corrupt data
+- ✅ Example: `data_01.gz`, `data_02.gz`, `data_03.gz` (must be complete)
+- ✅ Need ordered, predictable results
+
+**Combining Matchers:**
+
+You can use multiple matchers together:
+
+```yaml
+fileMatcherConfigs:
+  - matcherType: basic
+    patterns: [".rcd.gz", ".rcd_sig"]          # Main files
+  - matcherType: sequential
+    patterns: ["sidecar/{{.markerName}}_##.gz"] # Ordered sidecars
+```
+
+Result: All files found by both matchers are uploaded together.
 
 ### 5. Storage Handler
 
@@ -315,7 +512,8 @@ Worker 1: marker1.rcd_sig
   │  ├─ sidecar/marker1_01.rcd.gz
   │  ├─ sidecar/marker1_02.rcd.gz
   │  └─ sidecar/marker1_03.rcd.gz
-  └─ Upload 5 files to S3 (parallel with other workers)
+  ├─ Upload 5 files to S3 (parallel with other workers)
+  └─ Delete marker and uploaded files after successful upload
 
 Worker 2: marker2.rcd_sig (simultaneously)
   └─ ... same process ...
@@ -772,13 +970,12 @@ profiling:
 
 ### Planned Features
 
-1. **Glob Matcher**: Advanced pattern matching
-2. **GCS Storage**: Google Cloud Storage support
-3. **Azure Blob**: Azure storage backend
-4. **Compression**: On-the-fly compression before upload
-5. **Encryption**: Client-side encryption
-6. **Metrics**: Prometheus metrics export
-7. **Web UI**: Browser-based monitoring dashboard
+1. **GCS Storage**: Google Cloud Storage support
+2. **Azure Blob**: Azure storage backend
+3. **Compression**: On-the-fly compression before upload
+4. **Encryption**: Client-side encryption
+5. **Metrics**: Prometheus metrics export
+6. **Web UI**: Browser-based monitoring dashboard
 
 ### Extensibility Points
 
@@ -804,10 +1001,10 @@ profiling:
 
 - [Getting Started](./GETTING_STARTED.md) - Quick start guide
 - [Configuration](./CONFIGURATION.md) - Configuration reference
+- [Command Line Options](./COMMAND_LINE_OPTIONS.md) - CLI flags and usage
 - [Development](./DEVELOPMENT.md) - Developer guide
-- [Troubleshooting](./TROUBLESHOOTING.md) - Common issues
 
 ---
 
-**Last Updated**: January 21, 2026
+**Last Updated**: January 24, 2026
 

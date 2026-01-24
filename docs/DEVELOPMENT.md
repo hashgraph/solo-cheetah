@@ -2,6 +2,47 @@
 
 This guide is for developers who want to contribute to or modify Solo Cheetah.
 
+## Table of Contents
+
+- [Prerequisites](#prerequisites)
+- [Building the Project](#building-the-project)
+- [Development Configuration Files](#development-configuration-files)
+- [Running Cheetah Locally](#running-cheetah-locally)
+  - [Prerequisites](#prerequisites-1)
+  - [Setup Overview](#setup-overview)
+  - [Step-by-Step Setup](#step-by-step-setup)
+  - [Verification](#verification)
+  - [Stopping Services](#stopping-services)
+  - [Cleanup](#cleanup)
+  - [Reset to Clean State](#reset-to-clean-state)
+- [Testing](#testing)
+  - [Running Specific Tests](#running-specific-tests)
+  - [Unit Tests](#unit-tests)
+  - [Integration Tests](#integration-tests)
+  - [End-to-End Tests](#end-to-end-tests)
+  - [Test Coverage](#test-coverage)
+- [Code Quality](#code-quality)
+  - [Linting](#linting)
+  - [Formatting](#formatting)
+- [Profiling and Debugging](#profiling-and-debugging)
+  - [CPU Profiling](#cpu-profiling)
+  - [Memory Profiling](#memory-profiling)
+  - [Goroutine Profiling](#goroutine-profiling)
+  - [Live Profiling](#live-profiling)
+- [Docker Development](#docker-development)
+  - [Building Docker Image](#building-docker-image)
+  - [Running in Docker](#running-in-docker)
+  - [Docker Compose](#docker-compose)
+- [Project Structure](#project-structure)
+- [Contributing](#contributing)
+  - [Code Review Process](#code-review-process)
+  - [Commit Message Guidelines](#commit-message-guidelines)
+  - [Pull Request Guidelines](#pull-request-guidelines)
+- [Release Process](#release-process)
+- [Related Documentation](#related-documentation)
+
+---
+
 ## Prerequisites
 
 - **Go**: v1.25 or later
@@ -760,7 +801,7 @@ newgrp docker
 - [Getting Started](./GETTING_STARTED.md) - Quick start for end users
 - [Configuration](./CONFIGURATION.md) - Configuration reference
 - [Command Line Options](./COMMAND_LINE_OPTIONS.md) - CLI flags
-- [Troubleshooting](./TROUBLESHOOTING.md) - Common issues
+- [Architecture](./ARCHITECTURE.md) - System architecture
 
 ---
 
