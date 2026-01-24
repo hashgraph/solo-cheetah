@@ -16,7 +16,8 @@
   - [SIGINT (Ctrl+C)](#sigint-ctrlc)
   - [SIGTERM](#sigterm)
 - [Combining Flags](#combining-flags)
-- [Help and Version](#help-and-version)
+- [Version](#version)
+- [Help](#help)
 - [Advanced Usage](#advanced-usage)
   - [Running in Background](#running-in-background)
   - [Running with Docker](#running-with-docker)
@@ -163,31 +164,77 @@ cheetah upload --config dev.yaml --config-check-interval 10s
 
 ## Environment Variables
 
-Environment variables can be used instead of or in addition to flags:
+Environment variables can be used to override configuration values. There are two types:
 
-### Configuration
+### 1. Top-Level Configuration (with CHEETAH_ prefix)
+
+Viper automatically maps environment variables with `CHEETAH_` prefix to configuration keys:
+
 ```bash
-export CONFIG_PATH=/etc/cheetah/config.yaml
-cheetah upload  # Uses CONFIG_PATH
+export CHEETAH_LOG_LEVEL=debug      # Maps to log.level
+export CHEETAH_LOG_DIRECTORY=/logs  # Maps to log.directory
 ```
 
-### S3 Credentials
+**Pattern:** `CHEETAH_<CONFIG_KEY>` where dots (`.`) in config keys are replaced with underscores (`_`).
+
+### 2. Pipeline Storage Configuration
+
+These variables override storage configuration in the YAML file:
+
+#### S3 Configuration
 ```bash
-export S3_ACCESS_KEY=your_key_id
+export S3_ENABLED=true
+export S3_USE_SSL=true
+export S3_BUCKET=my-bucket
+export S3_REGION=us-east-1
+export S3_PREFIX=uploads/
+export S3_ENDPOINT=s3.amazonaws.com
+export S3_ACCESS_KEY=your_access_key
 export S3_SECRET_KEY=your_secret_key
-export S3_ENDPOINT=s3.amazonaws.com  # Optional, for custom endpoints
 ```
 
-### Google Cloud Credentials
+#### GCS Configuration (S3-compatible)
 ```bash
-export GOOGLE_APPLICATION_CREDENTIALS=/path/to/service-account.json
+export GCS_ENABLED=true
+export GCS_USE_SSL=true
+export GCS_BUCKET=my-bucket
+export GCS_REGION=us-central1
+export GCS_PREFIX=uploads/
+export GCS_ENDPOINT=storage.googleapis.com
+export GCS_ACCESS_KEY=your_access_key
+export GCS_SECRET_KEY=your_secret_key
 ```
 
-### Logging
-```bash
-export LOG_LEVEL=debug
-export LOG_FORMAT=json
+### How Environment Variables Work
+
+Environment variables are referenced in the configuration file and resolved at runtime:
+
+**Example config.yaml:**
+```yaml
+pipelines:
+  - name: my-pipeline
+    processor:
+      storage:
+        s3:
+          enabled: true
+          bucket: "S3_BUCKET"          # References env var
+          accessKey: "S3_ACCESS_KEY"   # References env var
+          secretKey: "S3_SECRET_KEY"   # References env var
 ```
+
+**At runtime:**
+```bash
+export S3_BUCKET=my-bucket
+export S3_ACCESS_KEY=EXAMPLE-ACCESSKEY
+export S3_SECRET_KEY=eXamPle/SECRET/KEYYKE/eXamPle
+
+cheetah upload --config config.yaml
+# S3_BUCKET resolves to "my-bucket"
+# S3_ACCESS_KEY resolves to actual key
+# S3_SECRET_KEY resolves to actual secret
+```
+
+**Note:** GCS uses S3-compatible API, so it uses the same credential format as S3.
 
 ---
 
@@ -244,18 +291,76 @@ cheetah upload \
 
 ---
 
-## Help and Version
+## Version
 
-### Get help
+Print version information including version number and git commit hash.
+
+### Using the --version or -v flag
+
 ```bash
+# Long form
+cheetah --version
+
+# Short form
+cheetah -v
+```
+
+**Output:**
+```
+cheetah version 0.0.0 (commit: 35aaa2ab19ad82447bb5cc4a7060c71a6602c1f1)
+```
+
+### Using the version command
+
+The `version` command supports multiple output formats.
+
+**Text format (default):**
+```bash
+cheetah version
+# or explicitly
+cheetah version --format text
+cheetah version --format txt
+cheetah version -f text
+```
+
+**Output:**
+```
+cheetah version 0.0.0 (commit: 35aaa2ab19ad82447bb5cc4a7060c71a6602c1f1)
+```
+
+**JSON format:**
+```bash
+cheetah version --format json
+# or short form
+cheetah version -f json
+```
+
+**Output:**
+```json
+{
+  "version": "0.0.0",
+  "commit": "35aaa2ab19ad82447bb5cc4a7060c71a6602c1f1"
+}
+```
+
+**Supported formats:**
+- `text` or `txt` - Human-readable format
+- `json` - JSON format for parsing
+
+---
+
+## Help
+
+Get help on commands and flags:
+
+```bash
+# General help
 cheetah --help
+
+# Help for upload command
 cheetah upload --help
 ```
 
-### Check version
-```bash
-cheetah version
-```
 
 ---
 

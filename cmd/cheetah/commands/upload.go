@@ -23,6 +23,13 @@ var uploadCmd = &cobra.Command{
 	Use:   "upload",
 	Short: "Upload files to a remote storage",
 	Long:  "Upload files to a remote storage",
+	PreRunE: func(cmd *cobra.Command, args []string) error {
+		// Validate that config flag is provided
+		if flagConfig == "" {
+			return fmt.Errorf("required flag \"config\" not set")
+		}
+		return nil
+	},
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := cmd.ParseFlags(args); err != nil {
 			return fmt.Errorf("failed to parse flags: %w", err)

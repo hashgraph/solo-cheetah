@@ -242,20 +242,34 @@ pipelines:
 
 ### 5. **Environment Variables**
 
-The application uses **custom environment variables**, not AWS SDK defaults:
+The application supports environment variables for configuration override:
 
-**S3 Credentials**:
+**Top-Level Configuration** (with CHEETAH_ prefix):
+- `CHEETAH_LOG_LEVEL` - Log level (maps to `log.level`)
+- `CHEETAH_LOG_DIRECTORY` - Log directory (maps to `log.directory`)
+- Pattern: `CHEETAH_<CONFIG_KEY>` where dots become underscores
+
+**S3 Storage** (pipeline-specific):
+- `S3_ENABLED` - Enable/disable S3 storage
+- `S3_USE_SSL` - Use SSL for S3 connections
+- `S3_BUCKET` - S3 bucket name
+- `S3_REGION` - S3 region
+- `S3_PREFIX` - S3 key prefix
+- `S3_ENDPOINT` - S3 endpoint (for custom endpoints like MinIO)
 - `S3_ACCESS_KEY` (NOT `AWS_ACCESS_KEY_ID`)
 - `S3_SECRET_KEY` (NOT `AWS_SECRET_ACCESS_KEY`)
-- `S3_ENDPOINT` (optional, for custom endpoints like MinIO)
 
-**GCS Credentials**:
+**GCS Storage** (pipeline-specific, uses S3-compatible API):
+- `GCS_ENABLED` - Enable/disable GCS storage
+- `GCS_USE_SSL` - Use SSL for GCS connections
+- `GCS_BUCKET` - GCS bucket name
+- `GCS_REGION` - GCS region
+- `GCS_PREFIX` - GCS key prefix
+- `GCS_ENDPOINT` - GCS endpoint
 - `GCS_ACCESS_KEY`
 - `GCS_SECRET_KEY`
-- `GOOGLE_APPLICATION_CREDENTIALS` (path to service account JSON)
 
-**Other**:
-- `CONFIG_PATH` - Optional default config file path
+**Note:** Environment variables are referenced in the config file (e.g., `bucket: "S3_BUCKET"`) and resolved at runtime via `overrideWithEnv()` function.
 
 ---
 
