@@ -25,38 +25,311 @@ This guide is for developers who want to contribute to or modify Solo Cheetah.
 This will create platform-specific binaries in the `bin/` directory.
 
 ---
-
-## Running Cheetah Locally
-
-### Quick Start for Development
-
-1. Start MinIO (optional, for local S3 testing):
-   ```bash
-   task run:minio-local
-   ```
-
-2. Set environment variables:
-   ```bash
-   export S3_ENDPOINT=0.0.0.0:9000
-   export S3_ACCESS_KEY=solo-cheetah
-   export S3_SECRET_KEY=changeme
-   export GCS_ENDPOINT=0.0.0.0:9000
-   export GCS_ACCESS_KEY=solo-cheetah
-   export GCS_SECRET_KEY=changeme
-   ```
-
-3. Run cheetah with example configuration:
-   ```bash
-   task run -- upload --config test/config/.cheetah/cheetah-local.yaml
-   ```
-
-### Development Configuration Files
+## Development Configuration Files
 
 The repository includes several example configurations in `test/config/.cheetah/`:
 
 - **`cheetah-local.yaml`** - For local development with MinIO
 - **`cheetah-container.yaml`** - For Docker container deployment
-- **`cheetah-test.yaml`** - For testing scenarios
+- **`cheetah-test.yaml`** - For testing scenarios (used for e2e tests in CI)
+
+
+## Running Cheetah Locally
+
+This section guides you through running Cheetah locally for development and testing.
+
+### Prerequisites
+
+Before starting, ensure you have:
+- ✅ Built the project: `task build`
+- ✅ Docker running (for MinIO)
+- ✅ At least 4 terminal windows/tabs available
+
+### Setup Overview
+
+You'll need **4 terminals** for a complete local development setup:
+1. **Terminal 1** - MinIO server (storage backend)
+2. **Terminal 2** - Cheetah application
+3. **Terminal 3** - Test file generator
+4. **Terminal 4** - Monitoring and verification
+
+### Step-by-Step Setup
+
+#### Terminal 1: Start MinIO
+
+MinIO provides a local S3-compatible storage for testing.
+
+```bash
+# Start MinIO container
+task run:minio-local
+```
+
+**What to expect:**
+- MinIO starts on ports 9000 (API) and 9001 (Console)
+- Console accessible at: http://localhost:9001
+- Credentials: `solo-cheetah` / `changeme`
+
+**Note:** Leave this terminal running. Press `Ctrl+C` to stop MinIO when done.
+
+---
+
+#### Terminal 2: Run Cheetah
+
+1. **Set environment variables** (required for S3/GCS endpoints):
+   ```bash
+   export S3_ENDPOINT=localhost:9000
+   export S3_ACCESS_KEY=solo-cheetah
+   export S3_SECRET_KEY=changeme
+   export GCS_ENDPOINT=localhost:9000
+   export GCS_ACCESS_KEY=solo-cheetah
+   export GCS_SECRET_KEY=changeme
+   ```
+
+2. **Create required directories** (if they don't exist):
+   ```bash
+   mkdir -p /tmp/solo-cheetah/data/hgcapp/recordStreams
+   mkdir -p /tmp/solo-cheetah/data/backup/recordStreams
+   ```
+
+3. **Run Cheetah** with the local configuration:
+   ```bash
+   task run -- upload -c test/config/.cheetah/cheetah-local.yaml
+   ```
+
+**What to expect:**
+- Cheetah starts and begins monitoring `/tmp/solo-cheetah/data/hgcapp/recordStreams`
+- Logs appear showing pipeline startup
+- Application waits for files to process
+
+**Note:** Leave this terminal running to see processing logs.
+
+---
+
+#### Terminal 3: Generate Test Files
+
+Start generating test record stream files.
+
+```bash
+# Generate test files continuously
+task run:gen-record-streams
+```
+
+**What happens:**
+- Creates `.rcd.gz` (data files) and `.rcd_sig` (marker files)
+- Files are created in batches in `/tmp/solo-cheetah/data/hgcapp/recordStreams`
+- Continues until you stop it
+
+**Stop generation:** Press `Ctrl+C` when you have enough files.
+
+---
+
+#### Terminal 4: Monitor and Verify
+
+Use this terminal to check the system is working.
+
+1. **Check files are being generated:**
+   ```bash
+   # Count files in input directory (should increase)
+   find /tmp/solo-cheetah/data/hgcapp/recordStreams -type f | wc -l
+   
+   # Watch file count in real-time
+   watch -n 1 'find /tmp/solo-cheetah/data/hgcapp/recordStreams -type f | wc -l'
+   ```
+
+2. **Check files are being backed up locally:**
+   ```bash
+   # Count files in backup directory (should increase)
+   find /tmp/solo-cheetah/data/backup/recordStreams -type f | wc -l
+   ```
+
+3. **List recent files:**
+   ```bash
+   ls -lht /tmp/solo-cheetah/data/hgcapp/recordStreams | head -10
+   ```
+
+---
+
+### Verify Everything is Working
+
+#### 1. Check Cheetah Logs (Terminal 2)
+
+Look for these key log messages indicating successful processing:
+
+```log
+Scanner found marker file ext=.rcd_sig path=/tmp/solo-cheetah/data/hgcapp/recordStreams/XXX.rcd_sig
+Processor processing marker file candidates="[...XXX.rcd.gz XXX.rcd_sig]"
+```
+
+**Track a specific file** by filtering with its `trace_id`:
+```bash
+# In the logs, find a trace_id like:
+# trace_id=scanner-record-stream-uploader-0001-949e1798-34b4-4e59-923f-fe5e2d22ea03
+
+# You can grep for it in a separate terminal to follow that file's journey
+```
+
+#### 2. Check MinIO Console (Web Browser)
+
+1. Open http://localhost:9001 in your browser
+2. Login with credentials:
+   - **Username:** `solo-cheetah`
+   - **Password:** `changeme`
+3. Navigate to **Buckets** → **cheetah**
+4. You should see files in:
+   - `s3/record-streams/` - Files uploaded via S3 storage
+   - `gcs/record-streams/` - Files uploaded via GCS storage
+
+**What to look for:**
+- Both `.rcd.gz` and `.rcd_sig` files
+- File count should match what was generated
+- Timestamps should be recent
+
+#### 3. Check Local Backup Directory (Terminal 4)
+
+Verify files are copied to the local backup storage:
+
+```bash
+# Count files in backup directory
+find /tmp/solo-cheetah/data/backup/recordStreams -type f | wc -l
+
+# List recent backup files
+ls -lht /tmp/solo-cheetah/data/backup/recordStreams | head -20
+```
+
+**Expected result:** File count in backup should match input (after processing).
+
+---
+
+### Stopping the System
+
+When you're done testing:
+
+1. **Terminal 3:** Press `Ctrl+C` to stop file generation
+2. **Terminal 2:** Press `Ctrl+C` to stop Cheetah (waits for current processing to complete)
+3. **Terminal 1:** Press `Ctrl+C` to stop MinIO
+
+### Cleaning Up
+
+To clean up test data:
+
+```bash
+# Remove generated files
+rm -rf /tmp/solo-cheetah/data/hgcapp/recordStreams/*
+
+# Remove backup files
+rm -rf /tmp/solo-cheetah/data/backup/recordStreams/*
+
+# Or use the cleanup script
+task run:clean
+```
+
+---
+
+## Testing Config Hot Reload
+
+Cheetah supports hot reloading of configuration changes without restarting the application.
+
+### Prerequisites
+
+Before testing hot reload:
+1. ✅ Stop file generation (Terminal 3: press `Ctrl+C`)
+2. ✅ Wait for all files to be processed (check logs in Terminal 2)
+3. ✅ Note the current file count in backup directory
+
+### Step-by-Step Hot Reload Test
+
+#### 1. Restart Cheetah with Fast Config Check
+
+In **Terminal 2**, stop Cheetah (`Ctrl+C`) and restart with a short config check interval:
+
+```bash
+task run -- upload -c test/config/.cheetah/cheetah-local.yaml --config-check-interval 1s
+```
+
+**Note:** Default interval is 30 seconds. We use 1 second for faster testing.
+
+#### 2. Get Baseline File Count
+
+In **Terminal 4**, count files in backup directory:
+
+```bash
+# Count current files and save the number
+find /tmp/solo-cheetah/data/backup/recordStreams -type f | wc -l
+```
+
+Wait until file count stabilizes (no more files being processed).
+
+#### 3. Modify Configuration
+
+In **Terminal 4** or a text editor:
+
+```bash
+# Open the config file
+nano test/config/.cheetah/cheetah-local.yaml
+
+# OR use sed to disable local storage
+sed -i.bak 's/enabled: true  # localDir/enabled: false  # localDir/g' test/config/.cheetah/cheetah-local.yaml
+```
+
+**Change to make:**
+```yaml
+# In the localDir section, change:
+localDir:
+  enabled: true   # ← Change this to false
+  path: /tmp/solo-cheetah/data/backup/recordStreams
+```
+
+Save the file.
+
+#### 4. Wait for Config Reload
+
+In **Terminal 2** (Cheetah logs), wait up to 1 second and look for:
+
+```log
+Configuration change detected, applying changes...
+All pipelines stopped because of configuration change
+Pipelines restarted with new configuration
+```
+
+**This confirms** the config was reloaded successfully.
+
+#### 5. Generate More Files
+
+In **Terminal 3**, generate more test files:
+
+```bash
+task run:gen-record-streams
+```
+
+Let it run for 10-20 seconds, then stop (`Ctrl+C`).
+
+#### 6. Verify Local Storage is Disabled
+
+In **Terminal 4**, check the backup directory:
+
+```bash
+# Count files - should be the SAME as before
+find /tmp/solo-cheetah/data/backup/recordStreams -type f | wc -l
+```
+
+**Expected result:** File count remains unchanged because local storage is disabled.
+
+#### 7. Verify S3/GCS Still Working
+
+Check MinIO console (http://localhost:9001):
+- New files **should appear** in `s3/record-streams/` and `gcs/record-streams/`
+- This confirms only local storage was disabled
+
+#### 8. Restore Configuration
+
+```bash
+# Restore original config
+mv test/config/.cheetah/cheetah-local.yaml.bak test/config/.cheetah/cheetah-local.yaml
+
+# OR manually change enabled: false back to enabled: true
+```
+
+Wait 1 second and verify logs show config reload again.
 
 ---
 
@@ -70,8 +343,73 @@ task test
 
 ### Run Specific Tests
 
+**Run tests in a specific package:**
+
 ```bash
-go test -v ./internal/scanner -run TestScanner
+go test -v ./internal/scanner
+```
+
+**Run a specific test by name pattern:**
+
+```bash
+# Run all tests matching the pattern "TestScan"
+go test -v ./internal/scanner -run TestScan
+
+# Run a specific test function
+go test -v ./internal/processor -run TestProcess_Upload_Success
+
+# Run tests matching a pattern across all packages
+go test -v ./... -run TestInitialize
+```
+
+**Run a specific sub-test:**
+
+```bash
+# Run a specific sub-test within a test
+go test -v ./cmd/cheetah/commands -run TestUploadRunner_Run/exits_on_SIGINT_signal
+```
+
+**Run tests with race detection:**
+
+```bash
+# Run specific package tests with race detector
+go test -race -v ./internal/scanner
+
+# Run specific test with race detector
+go test -race -v ./pkg/logx -run TestAs_ThreadSafety
+```
+
+**Run tests with timeout:**
+
+```bash
+# Set timeout for long-running tests (default is 10m)
+go test -v -timeout 5s ./internal/processor -run TestProcess_Upload_Success
+```
+
+**Run tests in parallel:**
+
+```bash
+# Run tests with parallel execution (default is GOMAXPROCS)
+go test -v -parallel 4 ./internal/...
+```
+
+**Common test patterns:**
+
+```bash
+# Test a single package with verbose output
+go test -v ./pkg/logx
+
+# Test multiple specific packages
+go test -v ./internal/scanner ./internal/processor
+
+# Run all tests in cmd and internal
+go test -v ./cmd/... ./internal/...
+
+# Run tests and show only failures
+go test ./...
+
+# Run tests with short mode (skip long-running tests)
+go test -short ./...
 ```
 
 ### Run Tests with Coverage
@@ -167,7 +505,8 @@ This loads the image with tag `ghcr.io/hashgraph/solo-cheetah/cheetah:local`.
 
 ## Using a Local Docker Registry Proxy
 
-It's recommended to use a local Docker registry proxy to speed up image pulls and cache images inside k8s cluster if you are testing it in a solo deployed network.
+It's recommended to use a local Docker registry proxy to speed up image pulls and cache images inside k8s cluster if you
+are testing it in a solo deployed network.
 
 ### Start the Proxy Server
 
@@ -205,24 +544,26 @@ docker run --rm --name docker_registry_proxy -it \
 
 Solo Cheetah uses [Task](https://taskfile.dev/) for common development tasks:
 
-| Command | Description |
-|---------|-------------|
-| `task build` | Build executables for all platforms |
-| `task run` | Run cheetah locally |
-| `task test` | Run unit tests |
-| `task lint` | Run linters |
-| `task build:image` | Build Docker image |
-| `task run:image` | Run Docker container |
-| `task run:minio-local` | Start MinIO for local testing |
+| Command                | Description                         |
+|------------------------|-------------------------------------|
+| `task build`           | Build executables for all platforms |
+| `task run`             | Run cheetah locally                 |
+| `task test`            | Run unit tests                      |
+| `task lint`            | Run linters                         |
+| `task build:image`     | Build Docker image                  |
+| `task run:image`       | Run Docker container                |
+| `task run:minio-local` | Start MinIO for local testing       |
 
 ### Common Task Patterns
 
 **Run with custom config:**
+
 ```bash
 task run -- upload --config path/to/config.yaml
 ```
 
 **Run with custom flags:**
+
 ```bash
 task run -- upload --config config.yaml --config-check-interval 10s
 ```
@@ -280,6 +621,7 @@ solo-cheetah/
 ```
 
 **Types:**
+
 - `feat`: New feature
 - `fix`: Bug fix
 - `docs`: Documentation changes
@@ -288,6 +630,7 @@ solo-cheetah/
 - `chore`: Build/tooling changes
 
 **Example:**
+
 ```
 feat: add config hot reload support
 
@@ -336,12 +679,14 @@ dlv debug ./cmd/cheetah -- upload --config config.yaml
 ### Build Failures
 
 **Issue:** `cannot find package`
+
 ```bash
 go mod tidy
 go mod vendor
 ```
 
 **Issue:** Version conflicts
+
 ```bash
 go clean -modcache
 go mod tidy
@@ -350,11 +695,13 @@ go mod tidy
 ### Test Failures
 
 **Issue:** Tests fail due to missing MinIO
+
 ```bash
 task run:minio-local
 ```
 
 **Issue:** Port already in use
+
 ```bash
 # Find process using port
 lsof -i :9000
@@ -365,6 +712,7 @@ kill -9 <PID>
 ### Docker Issues
 
 **Issue:** Permission denied
+
 ```bash
 sudo usermod -aG docker $USER
 newgrp docker

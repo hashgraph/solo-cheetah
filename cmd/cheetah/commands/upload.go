@@ -24,7 +24,6 @@ var uploadCmd = &cobra.Command{
 	Short: "Upload files to a remote storage",
 	Long:  "Upload files to a remote storage",
 	RunE: func(cmd *cobra.Command, args []string) error {
-
 		if err := cmd.ParseFlags(args); err != nil {
 			return fmt.Errorf("failed to parse flags: %w", err)
 		}
@@ -38,6 +37,14 @@ var uploadCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+
+		// Initialize logging with configuration
+		err = logx.Initialize(cfg.Log)
+		if err != nil {
+			return err
+		}
+
+		logx.As().Info().Msg("Starting cheetah upload...")
 
 		return newUploadController(cfg).run(cmd.Context())
 	},
