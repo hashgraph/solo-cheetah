@@ -3,16 +3,17 @@ package processor
 import (
 	"context"
 	"fmt"
-	"golang.hedera.com/solo-cheetah/internal/config"
-	"golang.hedera.com/solo-cheetah/internal/core"
-	"golang.hedera.com/solo-cheetah/internal/matcher"
-	"golang.hedera.com/solo-cheetah/pkg/fsx"
-	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"math/rand"
 	"os"
 	"sort"
 	"sync"
 	"time"
+
+	"golang.hedera.com/solo-cheetah/internal/config"
+	"golang.hedera.com/solo-cheetah/internal/core"
+	"golang.hedera.com/solo-cheetah/internal/matcher"
+	"golang.hedera.com/solo-cheetah/pkg/fsx"
+	"golang.hedera.com/solo-cheetah/pkg/logx"
 )
 
 // DefaultDelayBeforeUpload is the default delay before uploading files to allow flushing data files.
@@ -112,14 +113,17 @@ func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker core.
 	markerPath := marker.Path
 	markerInfo := marker.Info
 	var err error
+
+	// Store logger for hot path - retry loop that may iterate multiple times
+	logger := logx.As()
 	for {
 		select {
 		case <-ctx.Done():
-			logx.As().Warn().Msg("Processor context cancelled while waiting for marker file to be ready")
+			logger.Warn().Msg("Processor context cancelled while waiting for marker file to be ready")
 			return nil, context.Canceled
 		default:
 			if attempts >= p.markerCheckConfig.maxAttempts {
-				logx.As().Warn().
+				logger.Warn().
 					Str("marker", markerPath).
 					Int("attempts", attempts).
 					Int("max_attempts", p.markerCheckConfig.maxAttempts).
@@ -130,7 +134,7 @@ func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker core.
 			markerInfo, err = os.Stat(markerPath)
 			if err == nil {
 				if markerInfo.Size() >= p.markerCheckConfig.minSize {
-					logx.As().Trace().
+					logger.Trace().
 						Str("marker", markerPath).
 						Int64("size", markerInfo.Size()).
 						Int64("min_size", p.markerCheckConfig.minSize).
@@ -140,7 +144,7 @@ func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker core.
 					return markerInfo, nil
 				}
 
-				logx.As().Warn().
+				logger.Warn().
 					Str("marker", markerPath).
 					Int64("size", markerInfo.Size()).
 					Int64("min_size", p.markerCheckConfig.minSize).
@@ -158,8 +162,7 @@ func (p *processor) waitForMarkerFileToBeReady(ctx context.Context, marker core.
 	}
 }
 
-// upload handles the parallel uploading of files to the configured storage handlers.
-// It receives files from the scanner through the input channel and processes them using goroutines
+// upload receives files from the scanner through the input channel and processes them using goroutines
 // to upload to multiple storage handlers concurrently. The method ensures that the results of the
 // upload operations are sent through the returned channel.
 //
@@ -351,11 +354,13 @@ func (p *processor) remove(ctx context.Context, stored <-chan core.ProcessorResu
 					Str("local_files", fmt.Sprintf("%v", removalCandidates)).
 					Msg("Processor processed marker file, removing local copies")
 
+				// Store logger for hot path - called once per removal candidate
+				logger := logx.As()
 				for _, pathToRemove := range removalCandidates {
 					if _, exists := fsx.PathExists(pathToRemove); exists {
 						err := os.Remove(pathToRemove)
 						if err != nil {
-							logx.As().
+							logger.
 								Err(err).
 								Str("trace_id", resp.TraceId).
 								Str("path", pathToRemove).
@@ -366,7 +371,7 @@ func (p *processor) remove(ctx context.Context, stored <-chan core.ProcessorResu
 								return
 							}
 						}
-						logx.As().Info().
+						logger.Info().
 							Str("path", pathToRemove).
 							Str("trace_id", resp.TraceId).
 							Str("processor", p.Info()).
@@ -430,6 +435,38 @@ func (p *processor) prepareRemovalCandidates(resp core.ProcessorResult) []string
 	return removalCandidates
 }
 
+// NewProcessor creates and initializes a new processor instance with the given configuration.
+// A processor is responsible for handling marker files, finding related files using file matchers,
+// and uploading them to configured storage backends.
+//
+// The processor is configured with:
+//   - Flush delay: Time to wait before processing files (allows file system to flush)
+//   - Backoff delay: Time to wait before processing next marker after an error
+//   - Marker check configuration: How to verify marker files are ready for processing
+//   - File matchers: Rules for finding files related to each marker
+//
+// Parameters:
+//   - id: Unique identifier for this processor instance (used for logging)
+//   - storages: Slice of storage backends where files will be uploaded
+//   - pc: Processor configuration containing delays, matchers, and marker check settings
+//
+// Returns:
+//   - core.Processor: Initialized processor ready to process marker files
+//   - error: Any error encountered during initialization (e.g., invalid duration format)
+//
+// Configuration Defaults:
+//   - flushDelay: DefaultDelayBeforeUpload (150ms) if not specified
+//   - backoffDelay: DefaultDelayBeforeUpload (150ms) if not specified
+//   - markerCheckConfig.checkInterval: DefaultMarkerFileCheckInterval (100ms)
+//   - markerCheckConfig.maxAttempts: DefaultMarkerFileCheckMaxAttempts (3)
+//   - markerCheckConfig.minSize: DefaultMarkerFileCheckMinSize (0 bytes)
+//
+// Example:
+//
+//	processor, err := NewProcessor("processor-1", storageHandlers, processorConfig)
+//	if err != nil {
+//	    return err
+//	}
 func NewProcessor(id string, storages []core.Storage, pc *config.ProcessorConfig) (core.Processor, error) {
 	flushDelay := DefaultDelayBeforeUpload
 	var err error

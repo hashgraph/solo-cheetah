@@ -1,24 +1,31 @@
 package commands
 
 import (
-	"context"
-	"fmt"
-	"github.com/spf13/cobra"
-	"golang.hedera.com/solo-cheetah/internal/config"
-	"golang.hedera.com/solo-cheetah/pkg/logx"
-	"golang.hedera.com/solo-cheetah/pkg/sniff"
 	_ "net/http/pprof"
+
+	"github.com/spf13/cobra"
 )
 
 var (
 	// Used for flags.
-	flagConfig string
-	flagPoll   bool // exit after execution
+	flagConfig              string
+	flagPoll                bool   // exit after execution
+	flagConfigCheckInterval string // interval for checking config changes (e.g., "30s", "1m")
+	flagVersion             bool   // print version information
+	flagVersionFormat       string // version output format (text or json)
 
 	rootCmd = &cobra.Command{
 		Use:   "cheetah",
 		Short: "A fast and efficient Stream files uploader",
 		Long:  "Solo Cheetah - A fast and efficient stream file uploader",
+		RunE: func(cmd *cobra.Command, args []string) error {
+			// If --version/-v flag is used, print version and exit
+			if flagVersion {
+				return printVersion(flagVersionFormat)
+			}
+			// Otherwise show help
+			return cmd.Help()
+		},
 	}
 )
 
@@ -28,36 +35,12 @@ func Execute() error {
 }
 
 func init() {
-	cobra.OnInitialize(initConfig)
-
 	rootCmd.PersistentFlags().StringVarP(&flagConfig, "config", "c", "", "config file path")
-	rootCmd.PersistentFlags().BoolVarP(&flagPoll, "poll", "", true, "poll for marker files")
-
-	// make flags mandatory
-	_ = rootCmd.MarkPersistentFlagRequired("config")
-	//_ = rootCmd.MarkPersistentFlagRequired("host-id")
-	//_ = rootCmd.MarkPersistentFlagRequired("start-date")
-	//_ = rootCmd.MarkPersistentFlagRequired("end-date")
+	rootCmd.PersistentFlags().BoolVarP(&flagPoll, "poll", "", true, "continuously poll for marker files")
+	rootCmd.PersistentFlags().StringVarP(&flagConfigCheckInterval, "config-check-interval", "", "30s", "interval for checking configuration changes (e.g., 10s, 1m, 5m)")
+	rootCmd.Flags().BoolVarP(&flagVersion, "version", "v", false, "print version information")
+	rootCmd.Flags().StringVarP(&flagVersionFormat, "format", "f", "text", "output format for version (text or json)")
 
 	rootCmd.AddCommand(uploadCmd)
-}
-
-func initConfig() {
-	var err error
-	err = config.Initialize(flagConfig)
-	if err != nil {
-		fmt.Println("failed to initialize config")
-		cobra.CheckErr(err)
-	}
-
-	err = logx.Initialize(config.Get().Log)
-	if err != nil {
-		fmt.Println(err)
-		cobra.CheckErr(err)
-	}
-}
-
-func startProfiling(ctx context.Context) error {
-	profilingConf := *config.Get().Profiling
-	return sniff.Start(ctx, profilingConf)
+	rootCmd.AddCommand(versionCmd)
 }

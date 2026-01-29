@@ -3,6 +3,12 @@ package commands
 import (
 	"context"
 	"fmt"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+
 	"github.com/spf13/cobra"
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/internal/core"
@@ -10,48 +16,359 @@ import (
 	"golang.hedera.com/solo-cheetah/internal/scanner"
 	"golang.hedera.com/solo-cheetah/internal/storage"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
-	"os"
-	"os/signal"
-	"sync"
-	"syscall"
-	"time"
+	"golang.hedera.com/solo-cheetah/pkg/sniff"
 )
 
 var uploadCmd = &cobra.Command{
 	Use:   "upload",
 	Short: "Upload files to a remote storage",
 	Long:  "Upload files to a remote storage",
-	Run: func(cmd *cobra.Command, args []string) {
+	PreRunE: func(cmd *cobra.Command, args []string) error {
+		// Validate that config flag is provided
+		if flagConfig == "" {
+			return fmt.Errorf("required flag \"config\" not set")
+		}
+		return nil
+	},
+	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := cmd.ParseFlags(args); err != nil {
-			logx.As().Error().Err(err).Msg("Failed to parse flags")
-			os.Exit(1)
+			return fmt.Errorf("failed to parse flags: %w", err)
 		}
 
 		if cmd.Context() == nil {
-			logx.As().Error().Msg("Context is nil")
-			os.Exit(1)
+			return fmt.Errorf("command context is nil")
 		}
 
-		runUpload(cmd.Context())
+		// Initialize configuration and get instance
+		cfg, err := config.Initialize(flagConfig)
+		if err != nil {
+			return err
+		}
+
+		// Initialize logging with configuration
+		err = logx.Initialize(cfg.Log)
+		if err != nil {
+			return err
+		}
+
+		logx.As().Info().Msg("Starting cheetah upload...")
+
+		return newUploadController(cfg).run(cmd.Context())
 	},
 }
 
-func runUpload(ctx context.Context) {
+// uploadController manages the lifecycle of all upload pipelines and handles configuration reloads.
+// It coordinates Scanner, Processor, and Storage components for each pipeline.
+//
+// Responsibilities:
+//   - Initializes and starts upload pipelines based on configuration
+//   - Monitors configuration file for changes (hot reload)
+//   - Gracefully stops and restarts pipelines when configuration changes
+//   - Handles OS signals (SIGINT, SIGTERM) for graceful shutdown
+//   - Manages pipeline lifecycle (start, run, stop)
+//
+// The naming pattern (uploadController) allows for future extensibility:
+//   - downloadController: could manage download operations
+//   - syncController: could handle bidirectional synchronization
+//   - migrationController: could manage data migration workflows
+type uploadController struct {
+	cfg    *config.Config
+	cfgMux sync.RWMutex // protects cfg during hot reload
+}
+
+// newUploadController creates a new instance of uploadController with the given configuration.
+// This supports dependency injection pattern, allowing tests to pass custom configs
+// without relying on global state.
+//
+// Parameters:
+//   - cfg: Configuration instance to use for this controller
+//
+// Returns:
+//   - *uploadController: a new upload controller instance
+func newUploadController(cfg *config.Config) *uploadController {
+	return &uploadController{
+		cfg: cfg,
+	}
+}
+
+// run is the main entry point for the upload controller.
+// It initializes the configuration, starts profiling, and launches upload pipelines.
+//
+// The method handles:
+//   - Configuration initialization from the --config flag
+//   - Starting profiling if enabled
+//   - Parsing and validating the --config-check-interval flag
+//   - Starting upload pipelines with hot reload capability
+//   - Listening for OS signals (SIGINT/SIGTERM) for graceful shutdown
+//   - Context cancellation for coordinated shutdown
+//
+// Parameters:
+//   - ctx: Context for cancellation and timeout control
+//
+// Returns:
+//   - error: any error encountered during initialization or shutdown
+//
+// Flow:
+//  1. Initialize configuration from file
+//  2. Start profiling (if enabled in config)
+//  3. Parse config-check-interval flag
+//  4. Start upload controller with config probe
+//  5. Wait for:
+//     - OS signal (SIGINT/SIGTERM)
+//     - Upload controller natural stop
+//     - Context cancellation
+//  6. Gracefully shutdown all components
+func (uc *uploadController) run(ctx context.Context) error {
+	defer func() {
+		if r := recover(); r != nil {
+			logx.As().Error().Interface("panic", r).Msg("Recovered from panic in runUpload")
+		}
+	}()
+
 	ctx, cancelFunc := context.WithCancel(ctx)
 	defer cancelFunc()
 
-	// Initialize configuration
-	if err := config.Initialize(flagConfig); err != nil {
-		logx.As().Fatal().Err(err).Msg("Failed to initialize config")
-	}
-
-	err := startProfiling(ctx)
+	// Start profiling with controller's config
+	err := sniff.Start(ctx, *uc.cfg.Profiling)
 	if err != nil {
-		logx.As().Fatal().Err(err).Msg("Failed to initialize profiling")
+		return err
 	}
 
+	// Parse config check interval from flag
+	configCheckInterval, err := time.ParseDuration(flagConfigCheckInterval)
+	if err != nil {
+		return fmt.Errorf("invalid config-check-interval '%s': %w", flagConfigCheckInterval, err)
+	}
+
+	if configCheckInterval <= 0 {
+		return fmt.Errorf("config-check-interval must be positive, got: %v", configCheckInterval)
+	}
+
+	done := uc.startUpload(ctx, configCheckInterval)
+
+	// Handle OS signals for graceful shutdown
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	select {
+	case <-sigCh:
+		logx.As().Trace().Msg("Received exit signal, stopping pipelines...")
+		cancelFunc()
+		<-done
+	case <-done:
+		cancelFunc() // Ensure context is cancelled for profiling and other goroutines
+	case <-ctx.Done():
+		logx.As().Trace().Msg("Context cancelled, waiting for upload controller to stop...")
+		<-done
+	}
+
+	return nil
+}
+
+// startUpload initializes and starts the upload pipeline management system.
+// It launches two concurrent goroutines:
+//  1. Config probe: monitors configuration file for changes
+//  2. Pipeline manager: starts pipelines and watches for config changes
+//
+// The method enables hot reload functionality by watching the configuration file
+// and automatically restarting pipelines when changes are detected.
+//
+// Parameters:
+//   - ctx: Context for cancellation and timeout control
+//   - probeInterval: How often to check for configuration changes (e.g., 30s)
+//
+// Returns:
+//   - chan struct{}: A channel that is closed when the upload controller has fully stopped.
+//     Callers should wait on this channel to ensure graceful shutdown.
+//
+// Example:
+//
+//	done := uc.startUpload(ctx, 30*time.Second)
+//	<-done  // Wait for upload controller to stop
+func (uc *uploadController) startUpload(ctx context.Context, probeInterval time.Duration) chan struct{} {
+	done := make(chan struct{})
+
+	// Create config probe to watch for configuration changes
+	probe := config.NewChangeProbe(uc.cfg)
+
+	// start config probe to watch for configuration changes
+	ch := make(chan struct{}, 1)
+	go probe.ProbeChanges(ctx, probeInterval, ch)
+
+	// start upload controller to manage pipelines
+	go uc.startPipelinesAndWatch(ctx, done, ch)
+
+	return done
+}
+
+// startPipelinesAndWatch manages the complete lifecycle of all configured pipelines
+// and implements the hot reload functionality.
+//
+// This method:
+//  1. Starts all enabled pipelines from the current configuration
+//  2. Monitors the configChanged channel for configuration file changes
+//  3. When a change is detected:
+//     a. Stops all running pipelines gracefully
+//     b. Reloads the configuration from disk
+//     c. Restarts all pipelines with the new configuration
+//  4. Continues monitoring until context cancellation or probe shutdown
+//
+// The method ensures graceful shutdown by:
+//   - Cancelling pipeline contexts on configuration change
+//   - Waiting for all pipelines to stop before reloading
+//   - Closing the finished channel only after all cleanup is complete
+//
+// Parameters:
+//   - ctx: Parent context for overall lifecycle control
+//   - finished: Channel to close when this method fully exits (signals completion)
+//   - configChanged: Channel that receives signals when configuration changes are detected
+//
+// Hot Reload Process:
+//  1. Config probe detects file change → sends signal on configChanged
+//  2. Cancel pipeline context → pipelines begin graceful shutdown
+//  3. Wait for pipelinesDone → ensures all pipelines stopped
+//  4. Reload configuration from disk
+//  5. Create new pipeline context
+//  6. Start all pipelines with new configuration
+//  7. Continue monitoring for next change
+//
+// Context Cancellation:
+//   - If ctx is cancelled: stops monitoring, triggers cleanup via defer
+//   - If configChanged is closed: probe stopped, triggers cleanup via defer
+func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, finished chan struct{}, configChanged chan struct{}) {
+	var ctxPipeline context.Context
+	var cancelPipelineCtx context.CancelFunc
+	var pipelinesDone chan struct{}
+	var pipelineStarted bool
+	defer func() {
+		if cancelPipelineCtx != nil {
+			cancelPipelineCtx() // stop all pipelines
+		}
+
+		if pipelinesDone != nil {
+			<-pipelinesDone // Wait for pipelines to finish
+		}
+
+		close(finished)
+	}()
+
+	// start all pipelines
+	uc.cfgMux.RLock()
+	pipelines := uc.cfg.Pipelines
+	uc.cfgMux.RUnlock()
+
+	ctxPipeline, cancelPipelineCtx = context.WithCancel(ctx)
+	pipelinesDone, pipelineStarted = uc.startPipelines(ctxPipeline, cancelPipelineCtx, pipelines)
+	if !pipelineStarted {
+		return
+	}
+
+	// listen for configuration changes
+	for {
+		select {
+		case <-ctx.Done():
+			logx.As().Trace().Msg("Upload controller stopping due to context cancellation")
+			return
+		case _, ok := <-configChanged:
+			if !ok {
+				// Channel closed, probe stopped
+				logx.As().Trace().Msg("Config probe channel closed, upload controller stopping")
+				return
+			}
+
+			logx.As().Info().Msg("Configuration change detected, applying changes...")
+
+			// stop all pipelines
+			cancelPipelineCtx()
+			<-pipelinesDone // Wait for all pipelines to actually stop
+			logx.As().Info().Msg("All pipelines stopped because of configuration change")
+
+			// Reload configuration
+			newCfg, err := config.Initialize(flagConfig)
+			if err != nil {
+				logx.As().Error().Err(err).Msg("Failed to initialize config")
+				return // exit on config load failure, defer will close the finished channel
+			}
+
+			// Update controller's config with mutex protection
+			uc.cfgMux.Lock()
+			uc.cfg = newCfg
+			pipelines = uc.cfg.Pipelines
+			uc.cfgMux.Unlock()
+
+			// restart all pipelines with new configuration
+			ctxPipeline, cancelPipelineCtx = context.WithCancel(ctx)
+			pipelinesDone, pipelineStarted = uc.startPipelines(ctxPipeline, cancelPipelineCtx, pipelines)
+			if !pipelineStarted {
+				logx.As().Error().Msg("Failed to start pipelines, exiting upload controller")
+				return // exit if no pipelines started, defer will close the finished channel
+			}
+			logx.As().Info().Msg("Pipelines restarted with new configuration")
+		}
+	}
+}
+
+// startPipelines initializes and starts all enabled pipelines from the current configuration.
+// Each pipeline runs in its own goroutine, processing files independently.
+//
+// For each enabled pipeline, this method:
+//  1. Logs pipeline configuration details
+//  2. Creates a Scanner to monitor directories for marker files
+//  3. Prepares Processors with configured storage backends
+//  4. Launches the pipeline in a separate goroutine
+//
+// The method uses a WaitGroup to track all pipeline goroutines and ensures proper cleanup.
+// If any pipeline fails during initialization or execution, all pipelines are cancelled.
+//
+// Parameters:
+//   - ctx: Context for pipeline lifecycle control (cancelled on shutdown or error)
+//   - cancelCtx: Function to cancel all pipelines (called on error or no pipelines started)
+//
+// Returns:
+//   - chan struct{}: Channel that is closed when all pipelines have stopped
+//   - bool: true if at least one pipeline was started successfully, false otherwise
+//
+// Error Handling:
+//   - If scanner creation fails: cancels all pipelines, returns (done, false)
+//   - If processor preparation fails: cancels all pipelines, returns (done, false)
+//   - If no pipelines are enabled: cancels context, returns (done, false)
+//   - If a running pipeline errors: cancels all other pipelines via cancelCtx
+//
+// The returned channel (done) is always closed via defer, making it safe to wait on
+// regardless of success or failure paths.
+//
+// Example Configuration Check:
+//
+//	If pipeline.Enabled == false, the pipeline is skipped with a warning log
+func (uc *uploadController) startPipelines(ctx context.Context, cancelCtx context.CancelFunc, pipelines []*config.PipelineConfig) (chan struct{}, bool) {
 	var wg sync.WaitGroup
-	for _, pipeline := range config.Get().Pipelines {
+	done := make(chan struct{})
+	totalStarted := 0
+	var pipelineIds []string
+
+	// Signal channel: closed when we're done adding to WaitGroup
+	// This prevents race conditions by ensuring wg.Wait() is never called
+	// concurrently with wg.Add()
+	ready := make(chan struct{})
+
+	// Start goroutine immediately to handle cleanup on all paths (success/error)
+	// The goroutine waits for the "ready" signal before calling wg.Wait()
+	go func() {
+		<-ready   // Block until we signal that all wg.Add() calls are done
+		wg.Wait() // Now safe to wait - no more wg.Add() calls will happen
+
+		// Log total execution time if any pipelines were started
+		if totalStarted > 0 {
+			logx.As().Info().Int("total", totalStarted).
+				Strs("pipelines", pipelineIds).
+				Str("total_time", logx.ExecutionTime()).Msg("All pipelines have stopped")
+		}
+
+		close(done) // Always close done, regardless of error path
+	}()
+
+	for _, p := range pipelines {
+		pipeline := *p // make a local copy to avoid race conditions with config reloads
+
 		if !pipeline.Enabled {
 			logx.As().Warn().Str("pipeline", pipeline.Name).Msg("Pipeline disabled")
 			continue
@@ -74,53 +391,83 @@ func runUpload(ctx context.Context) {
 		sc, err := scanner.NewScanner(fmt.Sprintf("scanner-%s", pipeline.Name),
 			pipeline.Scanner.Directory, pipeline.Scanner.Pattern, pipeline.Scanner.BatchSize)
 		if err != nil {
-			logx.As().Error().Err(err).Msg("Failed to create scanner")
-			return
+			logx.As().Error().Err(err).Str("pipeline", pipeline.Name).Msg("Failed to create scanner")
+			cancelCtx()  // Trigger shutdown of other pipelines
+			close(ready) // Signal goroutine even on error
+			return done, false
 		}
 
 		// Prepare processors
-		pc, err := prepareProcessors(pipeline)
+		pc, err := uc.prepareProcessors(pipeline)
 		if err != nil {
 			logx.As().Error().Err(err).Str("pipeline", pipeline.Name).Msg("Failed to prepare processor dependencies")
-			return
+			cancelCtx()  // Trigger shutdown of other pipelines
+			close(ready) // Signal goroutine even on error
+			return done, false
 		}
 
 		// Start pipeline in a separate goroutine
+		// Pass pipeline config by value to avoid race conditions with config reloads
 		wg.Add(1)
-		go func(p *config.PipelineConfig, s core.Scanner, ps []core.Processor) {
+		go func(c context.Context, p config.PipelineConfig, s core.Scanner, ps []core.Processor) {
 			defer wg.Done()
-			err = startPipeline(ctx, p, s, ps)
-			logx.As().Warn().Str("pipeline", p.Name).Msg("Pipeline stopped")
-			if err != nil {
-				logx.As().Error().Stack().Err(err).Msg("Stopping all pipelines because of error ")
-				cancelFunc() // cancel all pipelines if one fails
+			// Use local error variable to avoid race condition with other goroutines
+			pipelineErr := uc.startPipeline(c, &p, s, ps)
+			if pipelineErr != nil {
+				logx.As().Error().Stack().Err(pipelineErr).Msg("Stopping all pipelines because of error")
+				cancelCtx() // cancel all pipelines if one fails
 			}
-		}(pipeline, sc, pc)
+		}(ctx, pipeline, sc, pc) // must pass by value to avoid race conditions
+
+		totalStarted++
+		pipelineIds = append(pipelineIds, pipeline.Name)
 	}
 
-	// wait for all pipelines to finish
-	// we run in separate goroutine to avoid blocking the main thread that waits for OS signals to terminate
-	go func() {
-		wg.Wait()
-		logx.As().Info().Str("total_time", logx.ExecutionTime()).Msg("All pipelines have stopped")
-		cancelFunc()
-	}()
-
-	// Handle OS signals for graceful shutdown
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-
-	select {
-	case <-sigCh:
-		logx.As().Trace().Msg("Received exit signal, stopping pipelines...")
-		cancelFunc()
-	case <-ctx.Done():
+	if totalStarted == 0 {
+		logx.As().Warn().Msg("No pipelines started, exiting upload controller")
+		cancelCtx()  // No pipelines to run, cancel context to avoid hanging
+		close(ready) // Signal goroutine even when no pipelines
+		return done, false
 	}
 
-	time.Sleep(1 * time.Second)
+	close(ready) // Signal goroutine: all wg.Add() calls complete, safe to proceed
+	return done, true
 }
 
-func prepareProcessors(pc *config.PipelineConfig) ([]core.Processor, error) {
+// prepareProcessors creates and initializes all processors for a given pipeline.
+// Each processor is configured with enabled storage backends (S3, GCS, Local Directory).
+//
+// The method creates maxProcessors instances, where each processor can upload to
+// multiple storage backends in parallel. The number of processors determines the
+// level of parallelism for marker file processing.
+//
+// For each processor instance:
+//  1. Initializes enabled storage backends:
+//     - LocalDir: Local directory storage (if enabled)
+//     - S3: AWS S3 or S3-compatible storage (if enabled)
+//     - GCS: Google Cloud Storage via S3 compatibility (if enabled)
+//  2. Creates a Processor with the configured storage handlers
+//  3. Each processor gets a unique ID: "processor-{index}-{pipeline-name}"
+//
+// Storage Backend Initialization:
+//   - Uses pipeline.Scanner.Directory as the root directory for all storages
+//   - Applies retry configuration from pipeline.Processor.Retry
+//   - Each storage handler gets a unique ID for logging
+//
+// Parameters:
+//   - pc: Pipeline configuration containing processor and storage settings
+//
+// Returns:
+//   - []core.Processor: Slice of initialized processors ready to process marker files
+//   - error: Any error encountered during storage or processor initialization
+//
+// Example:
+//
+//	If maxProcessors = 4 and S3 is enabled:
+//	  - Creates 4 processor instances
+//	  - Each processor has its own S3 storage handler
+//	  - All 4 processors can upload to S3 in parallel
+func (uc *uploadController) prepareProcessors(pc config.PipelineConfig) ([]core.Processor, error) {
 	// initialize processors
 	var processors []core.Processor
 	for i := 0; i < pc.Processor.MaxProcessors; i++ {
@@ -167,18 +514,60 @@ func prepareProcessors(pc *config.PipelineConfig) ([]core.Processor, error) {
 	return processors, nil
 }
 
-func startPipeline(ctx context.Context, c *config.PipelineConfig,
+// startPipeline runs a single pipeline's processing loop.
+// This is the main execution loop for a pipeline that continuously:
+//  1. Scans for marker files
+//  2. Processes found markers in parallel
+//  3. Waits for the configured interval
+//  4. Repeats until context cancellation or error
+//
+// Processing Flow:
+//  1. Scanner finds marker files and sends them to a channel
+//  2. For each marker file, N processors run in parallel (maxProcessors)
+//  3. Each processor uses file matchers to find related files
+//  4. Related files are uploaded to all enabled storage backends
+//  5. All processors complete before starting next scan cycle
+//
+// The method creates a shared error channel for all processors to report errors.
+// The channel is closed only after all processors complete, ensuring proper synchronization.
+//
+// Parameters:
+//   - ctx: Context for pipeline lifecycle control (cancellation stops the loop)
+//   - cfg: Pipeline configuration (name, scanner settings, stop behavior)
+//   - scanner: Scanner instance that finds marker files
+//   - processors: Slice of processor instances that handle marker files in parallel
+//
+// Returns:
+//   - error: Returns error if:
+//   - Scanner interval parsing fails
+//   - Pipeline encounters error and stopOnError is true
+//   - Context is cancelled (returns nil for graceful shutdown)
+//
+// Error Handling:
+//   - If stopOnError is true: returns error immediately, pipeline stops
+//   - If stopOnError is false: logs error, continues processing
+//   - All errors are collected from the error channel
+//
+// Poll Behavior:
+//   - If flagPoll is true: continuous processing with interval delays
+//   - If flagPoll is false: processes once and exits (one-time batch mode)
+//
+// Context Cancellation:
+//   - Checked at the beginning of each loop iteration
+//   - Returns nil for clean shutdown
+//   - Processors also receive the context and stop gracefully
+func (uc *uploadController) startPipeline(ctx context.Context, cfg *config.PipelineConfig,
 	scanner core.Scanner, processors []core.Processor) error {
 
-	delay, err := time.ParseDuration(c.Scanner.Interval)
+	delay, err := time.ParseDuration(cfg.Scanner.Interval)
 	if err != nil {
 		return fmt.Errorf("error parsing watch interval: %w", err)
 	}
 
 	logx.As().Info().
-		Str("pipeline", c.Name).
-		Str("root_dir", c.Scanner.Directory).
-		Str("marker_pattern", c.Scanner.Pattern).
+		Str("pipeline", cfg.Name).
+		Str("root_dir", cfg.Scanner.Directory).
+		Str("marker_pattern", cfg.Scanner.Pattern).
 		Msg("Pipeline started")
 
 	for {
@@ -199,7 +588,7 @@ func startPipeline(ctx context.Context, c *config.PipelineConfig,
 					defer pwg.Done() // Ensure the wait group is done when the processor finishes
 					p.Process(ctx, items, ech)
 					logx.As().Trace().
-						Str("pipeline", c.Name).
+						Str("pipeline", cfg.Name).
 						Str("processor", p.Info()).
 						Msg("Processor completed")
 				}(pc)
@@ -208,40 +597,42 @@ func startPipeline(ctx context.Context, c *config.PipelineConfig,
 			// Wait for all processors to finish
 			go func() {
 				logx.As().Trace().
-					Str("pipeline", c.Name).
+					Str("pipeline", cfg.Name).
 					Msg("Waiting for processors to finish...")
 
 				pwg.Wait() // Wait for all processors to complete
 
 				logx.As().Trace().
-					Str("pipeline", c.Name).
+					Str("pipeline", cfg.Name).
 					Msg("All processors finished")
 
 				close(ech) // Close the error channel after all processors are done
 			}()
 
 			errorFound := false
+			// Store logger for hot path - error loop may iterate many times
+			logger := logx.As()
 			for err := range ech {
 				if err != nil {
 					errorFound = true
-					logx.As().Error().
-						Str("pipeline", c.Name).
+					logger.Error().
+						Str("pipeline", cfg.Name).
 						Err(err).Msg("Error occurred in pipeline")
 				}
 			}
 
-			if errorFound == true && c.StopOnError {
-				return fmt.Errorf("pipeline '%s' encountered error", c.Name)
+			if errorFound == true && cfg.StopOnError {
+				return fmt.Errorf("pipeline '%s' encountered error", cfg.Name)
 			}
 
 			if flagPoll == false {
-				logx.As().Trace().Str("pipeline", c.Name).Msg("Polling is disabled, exiting pipeline...")
+				logx.As().Trace().Str("pipeline", cfg.Name).Msg("Polling is disabled, exiting pipeline...")
 				return nil
 			}
 
 			// delay
 			logx.As().Trace().
-				Str("pipeline", c.Name).
+				Str("pipeline", cfg.Name).
 				Dur("interval", delay).Msg("Sleeping before next scan...")
 			time.Sleep(delay)
 		}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"time"
 )
 
 func PathExists(filePath string) (os.FileInfo, bool) {
@@ -126,4 +127,28 @@ func FileSha256(filePath string) (string, error) {
 	}
 
 	return hex.EncodeToString(hash.Sum(nil)), nil
+}
+
+// FileHashAndModTime returns both the SHA256 hash and modification time of a file.
+// This is more efficient than calling FileSha256 and os.Stat separately.
+//
+// Parameters:
+//   - filePath: The path to the file
+//
+// Returns:
+//   - hash: The SHA256 hash of the file
+//   - modTime: The last modification time of the file
+//   - error: Any error encountered
+func FileHashAndModTime(filePath string) (hash string, modTime time.Time, err error) {
+	info, err := os.Stat(filePath)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+
+	h, err := FileSha256(filePath)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+
+	return h, info.ModTime(), nil
 }

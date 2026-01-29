@@ -2,16 +2,23 @@ package config
 
 import (
 	"fmt"
-	"github.com/spf13/viper"
-	"golang.hedera.com/solo-cheetah/pkg/logx"
-	"golang.hedera.com/solo-cheetah/pkg/sniff"
 	"os"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/spf13/viper"
+	"golang.hedera.com/solo-cheetah/pkg/fsx"
+	"golang.hedera.com/solo-cheetah/pkg/logx"
+	"golang.hedera.com/solo-cheetah/pkg/sniff"
 )
 
 // Config holds the global configuration for the application.
 type Config struct {
+	Path        string
+	Hash        string
+	LastModTime time.Time
+
 	// Log contains logging-related configuration.
 	Log *logx.LoggingConfig
 	// Pipelines is a list of pipeline configurations.
@@ -126,26 +133,28 @@ type FileMatcherConfig struct {
 	Patterns []string
 }
 
-var config = Config{
-	Log: &logx.LoggingConfig{
-		Level:          "Info",
-		ConsoleLogging: true,
-		FileLogging:    false,
-	},
-	Pipelines: []*PipelineConfig{},
-	Profiling: &sniff.ProfilingConfig{
-		Enabled: false,
-	},
-}
-
-// Initialize loads the configuration from the specified file.
+// Initialize loads the configuration from the specified file and returns a new Config instance.
 //
 // Parameters:
 //   - path: The path to the configuration file.
 //
 // Returns:
-//   - An error if the configuration cannot be loaded.
-func Initialize(path string) error {
+//   - *Config: The loaded configuration instance
+//   - error: An error if the configuration cannot be loaded
+func Initialize(path string) (*Config, error) {
+	// Create a new config with default values
+	cfg := &Config{
+		Log: &logx.LoggingConfig{
+			Level:          "Info",
+			ConsoleLogging: true,
+			FileLogging:    false,
+		},
+		Pipelines: []*PipelineConfig{},
+		Profiling: &sniff.ProfilingConfig{
+			Enabled: false,
+		},
+	}
+
 	viper.Reset()
 	viper.SetConfigFile(path)
 	viper.SetEnvPrefix("cheetah")
@@ -153,32 +162,47 @@ func Initialize(path string) error {
 	viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 
 	if err := viper.ReadInConfig(); err != nil {
-		return fmt.Errorf("failed to read configuration file: %w", err)
+		return nil, fmt.Errorf("failed to read configuration file: %w", err)
 	}
 
-	if err := viper.Unmarshal(&config); err != nil {
-		return fmt.Errorf("failed to unmarshal configuration: %w", err)
+	if err := viper.Unmarshal(cfg); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal configuration: %w", err)
 	}
 
-	initializeNestedStructs()
+	stat, err := os.Stat(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to stat config file: %w", err)
+	}
+
+	hash, err := fsx.FileSha256(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to compute config file hash: %w", err)
+	}
+
+	// Store config file metadata
+	cfg.Path = path
+	cfg.LastModTime = stat.ModTime()
+	cfg.Hash = hash
+
+	initializeNestedStructs(cfg)
 
 	// Set values for the pipeline configuration using env vars.
 	// We need this because currently viper won't override the array configuration elements using the env vars.
-	err := overridePipelineConfigWithEnvVars()
+	err = overridePipelineConfigWithEnvVars(cfg)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	return nil
+	return cfg, nil
 }
 
 // initializeNestedStructs ensures all nested structs are initialized.
-func initializeNestedStructs() {
-	if config.Profiling == nil {
-		config.Profiling = &sniff.ProfilingConfig{Enabled: false}
+func initializeNestedStructs(cfg *Config) {
+	if cfg.Profiling == nil {
+		cfg.Profiling = &sniff.ProfilingConfig{Enabled: false}
 	}
 
-	for _, pipeline := range config.Pipelines {
+	for _, pipeline := range cfg.Pipelines {
 		if pipeline.Scanner == nil {
 			pipeline.Scanner = &ScannerConfig{}
 		}
@@ -211,9 +235,9 @@ func initializeNestedStructs() {
 
 // overridePipelineConfigWithEnvVars overrides pipeline configuration values with environment variables.
 // We need this because currently viper won't override the array configuration elements using the env vars.
-func overridePipelineConfigWithEnvVars() error {
-	if config.Pipelines != nil && len(config.Pipelines) > 0 {
-		for _, pipeline := range config.Pipelines {
+func overridePipelineConfigWithEnvVars(cfg *Config) error {
+	if cfg.Pipelines != nil && len(cfg.Pipelines) > 0 {
+		for _, pipeline := range cfg.Pipelines {
 
 			// set boolean fields using well-defined env vars
 			booleanFields := map[string]*bool{
@@ -266,32 +290,10 @@ func overrideBucketConfigWithEnv(bucket *BucketConfig) {
 	}
 }
 
-// overridePipelineConfigWithEnvVars overrides configuration values with environment variables.
+// overrideWithEnv overrides configuration values with environment variables.
 func overrideWithEnv(value string) string {
 	if envValue := os.Getenv(value); envValue != "" {
 		return envValue
 	}
 	return value
-}
-
-// Get returns the loaded configuration.
-//
-// Returns:
-//   - The global configuration.
-func Get() Config {
-	return config
-}
-
-func Set(c *Config) error {
-	config = *c
-	initializeNestedStructs()
-
-	// Set values for the pipeline configuration using env vars.
-	// We need this because currently viper won't override the array configuration elements using the env vars.
-	err := overridePipelineConfigWithEnvVars()
-	if err != nil {
-		return err
-	}
-
-	return nil
 }

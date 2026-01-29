@@ -103,15 +103,18 @@ func (h *handler) runParallel(ctx context.Context, candidates []string) ([]*core
 	errChan := make(chan error, len(candidates))
 
 	for _, candidate := range candidates {
-		if _, exists := fsx.PathExists(candidate); !exists {
-			errChan <- fmt.Errorf("candidate file is missing, failed to upload file %s in %s", candidate, h.Type())
-		}
-
 		bucketDest := core.ComputeDestinationBucketPath(h.rootDir, candidate, h.pathPrefix)
 
 		wg.Add(1)
 		go func(src string, dst string) {
 			defer wg.Done()
+
+			// Check file existence in parallel (inside goroutine)
+			if _, exists := fsx.PathExists(src); !exists {
+				errChan <- fmt.Errorf("candidate file is missing, failed to upload file %s in %s", src, h.Type())
+				return
+			}
+
 			result, err := h.syncFile(ctx, src, dst)
 			if err != nil {
 				errChan <- fmt.Errorf("failed to upload file %s in %s: %w", src, h.Type(), err)

@@ -54,19 +54,22 @@ func (s *scanner) Scan(ctx context.Context, ech chan<- error) <-chan core.Scanne
 	go func() {
 		defer s.walker.End()
 		defer close(items)
+
+		// Store logger for hot path - walker callback called for every file/directory in tree
+		logger := logx.As()
 		err := s.walker.Start(s.directory, func(path string, info os.FileInfo, err error) error {
-			logx.As().Trace().Str("path", path).Msg("scanning path")
+			logger.Trace().Str("path", path).Msg("scanning path")
 
 			if err != nil {
 				if os.IsNotExist(err) {
-					logx.As().Warn().
+					logger.Warn().
 						Str("path", path).
 						Str("scanner", s.Info()).
 						Msg("Path doesn't exists, skipping path...")
 					return nil
 				}
 
-				logx.As().Err(err).
+				logger.Err(err).
 					Str("path", path).
 					Str("scanner", s.Info()).
 					Msg("Error in scanner")
@@ -76,7 +79,7 @@ func (s *scanner) Scan(ctx context.Context, ech chan<- error) <-chan core.Scanne
 
 			ext := filepath.Ext(path)
 			if !info.Mode().IsRegular() || ext != s.pattern {
-				logx.As().Trace().
+				logger.Trace().
 					Str("path", path).
 					Str("ext", ext).
 					Str("marker_pattern", s.pattern).
@@ -88,7 +91,7 @@ func (s *scanner) Scan(ctx context.Context, ech chan<- error) <-chan core.Scanne
 
 			counter++
 			traceId := fmt.Sprintf("%v-%04d-%s", s.id, counter, uuid.New())
-			logx.As().Info().
+			logger.Info().
 				Str("path", path).
 				Str("scanner", s.Info()).
 				Str("trace_id", traceId).
@@ -99,7 +102,7 @@ func (s *scanner) Scan(ctx context.Context, ech chan<- error) <-chan core.Scanne
 
 			select {
 			case items <- core.ScannerResult{Path: path, Info: info, TraceId: traceId}:
-				logx.As().Trace().
+				logger.Trace().
 					Str("marker", path).
 					Str("trace_id", traceId).
 					Str("scanner", s.Info()).
@@ -112,7 +115,7 @@ func (s *scanner) Scan(ctx context.Context, ech chan<- error) <-chan core.Scanne
 		})
 
 		if err != nil {
-			logx.As().Err(err).
+			logger.Err(err).
 				Str("directory", s.directory).
 				Str("scanner", s.Info()).
 				Msg("Error in scanner")
