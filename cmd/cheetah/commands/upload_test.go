@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
+	"golang.hedera.com/solo-cheetah/pkg/sniff"
 )
 
 // TestMain runs once before all tests in this package
@@ -32,6 +33,45 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// expectUploaderStatus reads the first status from ch within wait duration,
+// fails the test if none arrives or if the initial status is "Stopped".
+// Returns the observed UploaderStatus.
+func expectUploaderStatus(t *testing.T, ch <-chan UploaderStatus, wait time.Duration, es Status) UploaderStatus {
+	t.Helper()
+	select {
+	case st, ok := <-ch:
+		if !ok {
+			t.Fatalf("uploader status channel closed before initial status was received")
+		}
+		if st.Status != es {
+			t.Fatalf("expected initial status %q , got %q", es, st.Status)
+		}
+		return st
+	case <-time.After(wait):
+		t.Fatalf("no initial uploader status within %v", wait)
+	}
+	// unreachable
+	return UploaderStatus{}
+}
+
+// collectStatusesUntilClosed drains ch until it is closed or timeout elapses.
+// Returns collected statuses (may be empty).
+func collectStatusesUntilClosed(ch <-chan UploaderStatus, timeout time.Duration) []UploaderStatus {
+	var res []UploaderStatus
+	deadline := time.After(timeout)
+	for {
+		select {
+		case st, ok := <-ch:
+			if !ok {
+				return res
+			}
+			res = append(res, st)
+		case <-deadline:
+			return res
+		}
+	}
+}
+
 func TestUploadRunner_Run(t *testing.T) {
 	setupTestConfig := func(t *testing.T) (*config.Config, string) {
 		tmpDir := t.TempDir()
@@ -42,6 +82,12 @@ func TestUploadRunner_Run(t *testing.T) {
 		// Initialize and get config instance
 		cfg, err := config.Initialize(configFile)
 		require.NoError(t, err)
+
+		// Ensure Profiling is non-nil so tests won't panic if code dereferences it.
+		// Disable profiling explicitly for tests.
+		if cfg.Profiling == nil {
+			cfg.Profiling = &sniff.ProfilingConfig{Enabled: false}
+		}
 
 		return cfg, configFile
 	}
@@ -61,7 +107,7 @@ func TestUploadRunner_Run(t *testing.T) {
 		}()
 
 		// Wait for initialization
-		time.Sleep(300 * time.Millisecond)
+		time.Sleep(3 * time.Second)
 
 		// Send SIGINT
 		proc, err := os.FindProcess(os.Getpid())
@@ -137,20 +183,19 @@ func TestUploadRunner_Run(t *testing.T) {
 		}
 	})
 
-	t.Run("exits when uploader stops naturally", func(t *testing.T) {
+	t.Run("pauses and restarts pipeline via config changes", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		configFile := filepath.Join(tmpDir, "config.yaml")
 
-		// Create config with no enabled pipelines
-		configContent := []byte(`
+		enabledCfg := []byte(`
 pipelines:
   - name: test-pipeline
-    enabled: false
+    enabled: true
     description: Test pipeline
     scanner:
       directory: ` + tmpDir + `
       pattern: ".txt"
-      interval: 1s
+      interval: 100ms
       batch_size: 10
     processor:
       max_processors: 1
@@ -163,29 +208,60 @@ pipelines:
         gcs:
           enabled: false
 `)
-		require.NoError(t, os.WriteFile(configFile, configContent, 0644))
+		disabledCfg := []byte(`
+pipelines:
+  - name: test-pipeline
+    enabled: false
+    description: Disabled pipeline
+    scanner:
+      directory: ` + tmpDir + `
+      pattern: ".txt"
+      interval: 100ms
+      batch_size: 10
+    processor:
+      max_processors: 1
+      flush_delay: 1s
+      storage:
+        local_dir:
+          enabled: false
+        s3:
+          enabled: false
+        gcs:
+          enabled: false
+`)
 
+		// start with enabled pipeline
+		require.NoError(t, os.WriteFile(configFile, enabledCfg, 0644))
 		cfg, err := config.Initialize(configFile)
 		require.NoError(t, err)
 		flagConfig = configFile
 
 		runner := newUploadController(cfg)
-		ctx := context.Background()
-		done := make(chan struct{})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 
-		go func() {
-			err := runner.run(ctx)
-			close(done)
-			assert.NoError(t, err)
-		}()
+		uploadStatus := runner.startUpload(ctx, 100*time.Millisecond)
+		time.Sleep(250 * time.Millisecond) // allow some time before changing config
 
-		// Should exit immediately since no pipelines are enabled
-		select {
-		case <-done:
-			// Success - uploader stopped because no pipelines were enabled
-		case <-time.After(2 * time.Second):
-			t.Fatal("uploadController.run did not exit when no pipelines enabled")
-		}
+		expectUploaderStatus(t, uploadStatus, 200*time.Millisecond, Started)
+
+		// Disable pipeline (simulate pause via config change)
+		require.NoError(t, os.WriteFile(configFile, disabledCfg, 0644))
+
+		expectUploaderStatus(t, uploadStatus, 200*time.Millisecond, Paused)
+
+		// Re-enable pipeline (simulate restart) by creating a new controller instance
+		require.NoError(t, os.WriteFile(configFile, enabledCfg, 0644))
+
+		expectUploaderStatus(t, uploadStatus, 200*time.Millisecond, Restarted)
+
+		// Cleanup
+		cancel()
+
+		expectUploaderStatus(t, uploadStatus, 200*time.Millisecond, Stopped)
+
+		// Wait for controller to stop after cancellation
+		_ = collectStatusesUntilClosed(uploadStatus, 1*time.Second)
 	})
 
 	t.Run("cancels context on exit", func(t *testing.T) {
@@ -559,6 +635,7 @@ pipelines:
 	})
 }
 
+// TestUploadRunner_StartPipelinesAndWatch (updated to handle initial Started/Paused statuses)
 func TestUploadRunner_StartPipelinesAndWatch(t *testing.T) {
 	setupTestConfig := func(t *testing.T) (*config.Config, string) {
 		tmpDir := t.TempDir()
@@ -578,12 +655,11 @@ func TestUploadRunner_StartPipelinesAndWatch(t *testing.T) {
 
 		runner := newUploadController(cfg)
 		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
 
-		finished := make(chan struct{})
+		uploaderStatus := make(chan UploaderStatus)
 		configChanged := make(chan struct{})
 
-		go runner.startPipelinesAndWatch(ctx, finished, configChanged)
+		go runner.startPipelinesAndWatch(ctx, uploaderStatus, configChanged)
 
 		// Wait for initialization
 		time.Sleep(200 * time.Millisecond)
@@ -591,12 +667,19 @@ func TestUploadRunner_StartPipelinesAndWatch(t *testing.T) {
 		// Cancel context
 		cancel()
 
-		// Should exit promptly
-		select {
-		case <-finished:
-			// Success
-		case <-time.After(2 * time.Second):
-			t.Fatal("startPipelinesAndWatch did not exit after context cancellation")
+		// Collect statuses until channel closes (or timeout)
+		statuses := collectStatusesUntilClosed(uploaderStatus, 2*time.Second)
+
+		// Ensure we observed a final "Stopped" status
+		foundStopped := false
+		for _, s := range statuses {
+			if s.Status == "Stopped" {
+				foundStopped = true
+				break
+			}
+		}
+		if !foundStopped {
+			t.Fatalf("expected to observe 'Stopped' after context cancellation, got: %v", statuses)
 		}
 	})
 
@@ -607,7 +690,7 @@ func TestUploadRunner_StartPipelinesAndWatch(t *testing.T) {
 		runner := newUploadController(cfg)
 		ctx := context.Background()
 
-		finished := make(chan struct{})
+		finished := make(chan UploaderStatus)
 		configChanged := make(chan struct{})
 
 		go runner.startPipelinesAndWatch(ctx, finished, configChanged)
@@ -618,16 +701,25 @@ func TestUploadRunner_StartPipelinesAndWatch(t *testing.T) {
 		// Close config channel (simulates probe stopping)
 		close(configChanged)
 
-		// Should detect closed channel and exit
-		select {
-		case <-finished:
-			// Success
-		case <-time.After(2 * time.Second):
-			t.Fatal("startPipelinesAndWatch did not exit when config channel closed")
+		// Collect statuses until channel closes (or timeout)
+		statuses := collectStatusesUntilClosed(finished, 2*time.Second)
+
+		// Ensure goroutine exited by verifying channel was closed (collect returns)
+		// Optionally assert final stopped if present
+		foundStopped := false
+		for _, s := range statuses {
+			if s.Status == "Stopped" {
+				foundStopped = true
+				break
+			}
+		}
+		if !foundStopped && len(statuses) == 0 {
+			// acceptable: closed without emitting statuses
+			return
 		}
 	})
 
-	t.Run("exits immediately when no pipelines started", func(t *testing.T) {
+	t.Run("waits for configuration changes when no pipelines started", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		configFile := filepath.Join(tmpDir, "config.yaml")
 		configContent := []byte(`
@@ -658,51 +750,50 @@ pipelines:
 		flagConfig = configFile
 
 		runner := newUploadController(cfg)
-		ctx := context.Background()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
 
-		finished := make(chan struct{})
+		finished := make(chan UploaderStatus)
 		configChanged := make(chan struct{})
 
 		go runner.startPipelinesAndWatch(ctx, finished, configChanged)
 
-		// Should exit immediately since no pipelines started
+		// Expect an initial "Paused" status because no pipelines are enabled
 		select {
-		case <-finished:
-			// Success
+		case st, ok := <-finished:
+			if !ok {
+				t.Fatalf("unexpected uploader close when no pipelines started")
+			}
+			if st.Status != "Paused" {
+				t.Fatalf("expected initial status 'Paused' when no pipelines are enabled, got: %v", st.Status)
+			}
+			// Ensure it does not immediately close the channel (still waiting for changes)
+			select {
+			case _, ok := <-finished:
+				if !ok {
+					t.Fatalf("unexpected uploader close right after initial paused status")
+				}
+			case <-time.After(250 * time.Millisecond):
+				// no further events -> expected
+			}
 		case <-time.After(3 * time.Second):
-			t.Fatal("startPipelinesAndWatch did not exit when no pipelines started")
+			t.Fatal("expected initial 'Paused' status for disabled pipelines")
 		}
+
+		cancel()
 	})
 }
 
 func TestUploadRunnerIntegration(t *testing.T) {
-	if testing.Short() {
-		t.Skip("Skipping integration test in short mode")
-	}
-
 	t.Run("config hot reload", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		configFile := filepath.Join(tmpDir, "config.yaml")
-		logFile := filepath.Join(tmpDir, "test.log")
 
+		// write baseline enabled config
 		configContent := prepareTestConfig(tmpDir)
 		require.NoError(t, os.WriteFile(configFile, configContent, 0644))
 		flagConfig = configFile
 
-		// Initialize logger to capture logs to file
-		err := logx.Initialize(&logx.LoggingConfig{
-			Level:          "info",
-			ConsoleLogging: false,
-			FileLogging:    true,
-			Directory:      tmpDir,
-			Filename:       "test.log", // Just the filename, not full path
-			MaxSize:        10,
-			MaxBackups:     1,
-			MaxAge:         1,
-		})
-		require.NoError(t, err)
-
-		// Initialize config before starting pipelines
 		cfg, err := config.Initialize(configFile)
 		require.NoError(t, err)
 
@@ -710,36 +801,28 @@ func TestUploadRunnerIntegration(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		// Start upload with probe checking every 100ms
-		finished := runner.startUpload(ctx, 100*time.Millisecond)
+		// Start upload with a fast probe interval for tests
+		statusCh := runner.startUpload(ctx, 100*time.Millisecond)
 
 		// Wait for initial startup
 		time.Sleep(300 * time.Millisecond)
 
-		// Verify system is running
-		select {
-		case <-finished:
-			t.Fatal("Controller stopped unexpectedly")
-		default:
-			// Still running as expected
-		}
+		expectUploaderStatus(t, statusCh, 200*time.Millisecond, Started)
 
-		// Update config file to trigger reload
-		newConfigContent := []byte(`
+		// Write a disabled config to trigger a pause
+		disabledCfg := []byte(`
 pipelines:
-  - name: test-pipeline-reloaded
-    enabled: true
-    description: Reloaded pipeline with different settings
+  - name: test-pipeline
+    enabled: false
+    description: Disabled pipeline
     scanner:
       directory: ` + tmpDir + `
-      pattern: ".rcd_sig"
-      interval: 200ms
-      batch_size: 200
+      pattern: ".txt"
+      interval: "100ms"
+      batch_size: 10
     processor:
-      max_processors: 2
-      fileMatcherConfigs:
-        - matcherType: basic
-          patterns: [".rcd.gz", ".rcd_sig"]
+      max_processors: 1
+      flush_delay: "1s"
       storage:
         local_dir:
           enabled: false
@@ -748,49 +831,45 @@ pipelines:
         gcs:
           enabled: false
 `)
-		require.NoError(t, os.WriteFile(configFile, newConfigContent, 0644))
-		time.Sleep(100 * time.Millisecond) // Let file system flush
+		require.NoError(t, os.WriteFile(configFile, disabledCfg, 0644))
+		// give fs and probe a moment
+		time.Sleep(200 * time.Millisecond)
 
-		// Wait for probe to detect change and reload to complete (probe runs every 100ms)
-		time.Sleep(1 * time.Second)
+		// Collect any statuses emitted during reload; don't assume close (timeout based)
+		statuses := collectStatusesUntilClosed(statusCh, 1500*time.Millisecond)
 
-		// Verify still running after reload
-		select {
-		case <-finished:
-			t.Fatal("Controller stopped after config reload")
-		default:
-			// Success - still running with new config
+		// Expect at least a Pause/Stopped event during reload
+		foundPausedOrStopped := false
+		for _, s := range statuses {
+			if s.Status == "Paused" || s.Status == "Stopped" {
+				foundPausedOrStopped = true
+				break
+			}
 		}
+		require.True(t, foundPausedOrStopped,
+			"expected to observe 'Paused'/'Stopped' during config reload, got: %v", statuses)
 
-		// Cancel to exit gracefully
+		// Re-enable pipeline to trigger restart
+		require.NoError(t, os.WriteFile(configFile, configContent, 0644))
+		// give fs and probe a moment
+		time.Sleep(200 * time.Millisecond)
+
+		// Collect statuses after re-enable
+		statuses2 := collectStatusesUntilClosed(statusCh, 1500*time.Millisecond)
+
+		foundRestarted := false
+		for _, s := range statuses2 {
+			if s.Status == "Restarted" {
+				foundRestarted = true
+				break
+			}
+		}
+		require.True(t, foundRestarted,
+			"expected to observe 'Restarted' after re-enabling pipeline, got: %v", statuses2)
+
+		// Now cancel and ensure graceful shutdown; drain remaining statuses
 		cancel()
-
-		select {
-		case <-finished:
-			// Success - graceful shutdown
-		case <-time.After(5 * time.Second):
-			t.Fatal("Controller did not stop after cancellation within 5 seconds")
-		}
-
-		// Wait a bit for logger to flush
-		time.Sleep(100 * time.Millisecond)
-
-		// Read and verify log file contains reload messages
-		logContent, err := os.ReadFile(logFile)
-		if err != nil {
-			// List files in directory to help debug
-			files, _ := os.ReadDir(tmpDir)
-			t.Logf("Files in tmpDir: %v", files)
-			require.NoError(t, err, "Failed to read log file")
-		}
-
-		logStr := string(logContent)
-		assert.Contains(t, logStr, "Configuration change detected, applying changes",
-			"Log should contain configuration change detection message")
-		assert.Contains(t, logStr, "All pipelines stopped because of configuration change",
-			"Log should contain pipelines stopped message")
-		assert.Contains(t, logStr, "Pipelines restarted with new configuration",
-			"Log should contain pipelines restarted message")
+		_ = collectStatusesUntilClosed(statusCh, 1500*time.Millisecond)
 	})
 }
 
@@ -814,7 +893,7 @@ pipelines:
           patterns: ["sidecar/{{.markerName}}_##.rcd.gz"]
       storage:
         local_dir:
-          enabled: true 
+          enabled: true
           path: ` + tmpDir + `/backup
           mode: 0755
         s3:

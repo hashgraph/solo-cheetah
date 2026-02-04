@@ -19,6 +19,42 @@ import (
 	"golang.hedera.com/solo-cheetah/pkg/sniff"
 )
 
+type Status string
+
+const Started Status = "Started"
+const Stopped Status = "Stopped"
+const Paused Status = "Paused"
+const Restarted Status = "Restarted"
+
+func (s Status) String() string {
+	return string(s)
+}
+
+type UploaderStatus struct {
+	Status Status
+}
+
+func drainChannel(ch chan UploaderStatus) {
+	// Drain uploaderStatus until closed so we wait for the uploader to finish.
+	// Keep a small summary to avoid noisy logs while providing useful final context.
+	count := 0
+	var last UploaderStatus
+	for st := range ch {
+		count++
+		last = st
+		// keep detailed trace per-event (buffered channel prevents blocking)
+		logx.As().Trace().
+			Int("received_count", count).
+			Str("status", st.Status.String()).
+			Msg("uploader status event")
+	}
+	// channel closed: emit a concise summary
+	logx.As().Info().
+		Int("total_status_events", count).
+		Str("last_status", last.Status.String()).
+		Msg("uploader status channel closed; uploader finished")
+}
+
 var uploadCmd = &cobra.Command{
 	Use:   "upload",
 	Short: "Upload files to a remote storage",
@@ -115,8 +151,7 @@ func newUploadController(cfg *config.Config) *uploadController {
 //  4. Start upload controller with config probe
 //  5. Wait for:
 //     - OS signal (SIGINT/SIGTERM)
-//     - Upload controller natural stop
-//     - Context cancellation
+//     - Context cancellation (usually for tests)
 //  6. Gracefully shutdown all components
 func (uc *uploadController) run(ctx context.Context) error {
 	defer func() {
@@ -128,10 +163,17 @@ func (uc *uploadController) run(ctx context.Context) error {
 	ctx, cancelFunc := context.WithCancel(ctx)
 	defer cancelFunc()
 
+	// Handle OS signals for graceful shutdown
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigCh) // Stop signal notification on exit
+
 	// Start profiling with controller's config
-	err := sniff.Start(ctx, *uc.cfg.Profiling)
-	if err != nil {
-		return err
+	if uc.cfg.Profiling != nil {
+		err := sniff.Start(ctx, *uc.cfg.Profiling)
+		if err != nil {
+			return err
+		}
 	}
 
 	// Parse config check interval from flag
@@ -144,22 +186,29 @@ func (uc *uploadController) run(ctx context.Context) error {
 		return fmt.Errorf("config-check-interval must be positive, got: %v", configCheckInterval)
 	}
 
-	done := uc.startUpload(ctx, configCheckInterval)
+	uploaderStatus := uc.startUpload(ctx, configCheckInterval)
 
-	// Handle OS signals for graceful shutdown
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	logx.As().Info().Msg("Upload controller is running. Press Ctrl+C to stop.")
+	// Wait for signal or context cancellation
 	select {
-	case <-sigCh:
-		logx.As().Trace().Msg("Received exit signal, stopping pipelines...")
-		cancelFunc()
-		<-done
-	case <-done:
-		cancelFunc() // Ensure context is cancelled for profiling and other goroutines
+	case s := <-sigCh:
+		logx.As().Info().
+			Str("signal", s.String()).
+			Msg("Received exit signal, stopping pipelines...")
+		cancelFunc() // cancel context to stop upload controller
+	case st, ok := <-uploaderStatus:
+		if !ok {
+			logx.As().Trace().Msg("Upload pipeline channel closed (no status)")
+		} else {
+			logx.As().Trace().Str("status", st.Status.String()).Msg("Received uploader status")
+		}
 	case <-ctx.Done():
-		logx.As().Trace().Msg("Context cancelled, waiting for upload controller to stop...")
-		<-done
+		logx.As().Info().Msg("Context cancelled externally; initiating shutdown")
+		cancelFunc() // ensure child context cancellation, though ctx may already be done
 	}
+
+	logx.As().Info().Msg("Waiting for upload controller to finish shutdown...")
+	drainChannel(uploaderStatus)
 
 	return nil
 }
@@ -182,10 +231,14 @@ func (uc *uploadController) run(ctx context.Context) error {
 //
 // Example:
 //
-//	done := uc.startUpload(ctx, 30*time.Second)
-//	<-done  // Wait for upload controller to stop
-func (uc *uploadController) startUpload(ctx context.Context, probeInterval time.Duration) chan struct{} {
-	done := make(chan struct{})
+//	uploaderStatus := uc.startUpload(ctx, 30*time.Second)
+//	// Also Drain until the channel is closed to ensure full shutdown
+//	for st := range uploaderStatus {
+//		logx.As().Trace().Str("status", st.Status).Msg("Received uploader status")
+//	}
+func (uc *uploadController) startUpload(ctx context.Context, probeInterval time.Duration) chan UploaderStatus {
+	// buffered so status sends from inner goroutines do not block
+	uploaderStatus := make(chan UploaderStatus, 10)
 
 	// Create config probe to watch for configuration changes
 	probe := config.NewChangeProbe(uc.cfg)
@@ -195,9 +248,9 @@ func (uc *uploadController) startUpload(ctx context.Context, probeInterval time.
 	go probe.ProbeChanges(ctx, probeInterval, ch)
 
 	// start upload controller to manage pipelines
-	go uc.startPipelinesAndWatch(ctx, done, ch)
+	go uc.startPipelinesAndWatch(ctx, uploaderStatus, ch)
 
-	return done
+	return uploaderStatus
 }
 
 // startPipelinesAndWatch manages the complete lifecycle of all configured pipelines
@@ -234,10 +287,10 @@ func (uc *uploadController) startUpload(ctx context.Context, probeInterval time.
 // Context Cancellation:
 //   - If ctx is cancelled: stops monitoring, triggers cleanup via defer
 //   - If configChanged is closed: probe stopped, triggers cleanup via defer
-func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, finished chan struct{}, configChanged chan struct{}) {
+func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, statusCh chan UploaderStatus, configChanged chan struct{}) {
 	var ctxPipeline context.Context
 	var cancelPipelineCtx context.CancelFunc
-	var pipelinesDone chan struct{}
+	var pipelinesDone chan struct{} // closed when all pipelines have stopped
 	var pipelineStarted bool
 	defer func() {
 		if cancelPipelineCtx != nil {
@@ -245,10 +298,16 @@ func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, finished
 		}
 
 		if pipelinesDone != nil {
-			<-pipelinesDone // Wait for pipelines to finish
+			<-pipelinesDone // Wait for pipelines to finish (receive final status)
 		}
 
-		close(finished)
+		// send final stopped status if possible (non-blocking due to buffer)
+		select {
+		case statusCh <- UploaderStatus{Status: Stopped}:
+		default:
+		}
+
+		close(statusCh)
 	}()
 
 	// start all pipelines
@@ -258,29 +317,44 @@ func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, finished
 
 	ctxPipeline, cancelPipelineCtx = context.WithCancel(ctx)
 	pipelinesDone, pipelineStarted = uc.startPipelines(ctxPipeline, cancelPipelineCtx, pipelines)
-	if !pipelineStarted {
-		return
+	if pipelineStarted {
+		select {
+		case statusCh <- UploaderStatus{Status: Started}:
+		default:
+		}
+		logx.As().Info().Msg("Uploader pipelines started successfully")
+	} else {
+		select {
+		case statusCh <- UploaderStatus{Status: Paused}:
+		default:
+		}
+		logx.As().Warn().Msg("Uploader pipelines paused; waiting for configuration changes...")
 	}
 
 	// listen for configuration changes
+	logger := logx.As()
 	for {
+		logger.Info().Msg("Upload controller waiting for configuration changes...")
 		select {
 		case <-ctx.Done():
-			logx.As().Trace().Msg("Upload controller stopping due to context cancellation")
+			logger.Trace().Msg("Upload controller stopping due to context cancellation")
 			return
 		case _, ok := <-configChanged:
 			if !ok {
 				// Channel closed, probe stopped
-				logx.As().Trace().Msg("Config probe channel closed, upload controller stopping")
+				logger.Trace().Msg("Config probe channel closed, upload controller stopping")
 				return
 			}
 
-			logx.As().Info().Msg("Configuration change detected, applying changes...")
+			logger.Info().Msg("Configuration change detected, applying changes...")
 
-			// stop all pipelines
-			cancelPipelineCtx()
-			<-pipelinesDone // Wait for all pipelines to actually stop
-			logx.As().Info().Msg("All pipelines stopped because of configuration change")
+			if cancelPipelineCtx != nil {
+				cancelPipelineCtx() // stop all pipelines
+			}
+
+			if pipelinesDone != nil {
+				<-pipelinesDone // Wait for all pipelines to actually stop
+			}
 
 			// Reload configuration
 			newCfg, err := config.Initialize(flagConfig)
@@ -295,14 +369,32 @@ func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, finished
 			pipelines = uc.cfg.Pipelines
 			uc.cfgMux.Unlock()
 
+			// reinitialize logger
+			err = logx.Initialize(uc.cfg.Log)
+			if err != nil {
+				logger.Error().Err(err).Msg("Failed to re-initialize logger after config reload")
+				return // exit on logger init failure, defer will close the finished channel
+			}
+			logger = logx.As()
+
+			logger.Info().Any("config", uc.cfg).Msg("Reloaded Configuration change, attempting to restart pipelines with new config")
+
 			// restart all pipelines with new configuration
 			ctxPipeline, cancelPipelineCtx = context.WithCancel(ctx)
 			pipelinesDone, pipelineStarted = uc.startPipelines(ctxPipeline, cancelPipelineCtx, pipelines)
-			if !pipelineStarted {
-				logx.As().Error().Msg("Failed to start pipelines, exiting upload controller")
-				return // exit if no pipelines started, defer will close the finished channel
+			if pipelineStarted {
+				select {
+				case statusCh <- UploaderStatus{Status: Restarted}:
+				default:
+				}
+				logger.Info().Msg("Uploader pipelines restarted successfully after configuration change")
+			} else {
+				select {
+				case statusCh <- UploaderStatus{Status: Paused}:
+				default:
+				}
+				logger.Warn().Msg("Uploader pipelines paused after configuration change; waiting for next configuration change...")
 			}
-			logx.As().Info().Msg("Pipelines restarted with new configuration")
 		}
 	}
 }
@@ -424,7 +516,7 @@ func (uc *uploadController) startPipelines(ctx context.Context, cancelCtx contex
 	}
 
 	if totalStarted == 0 {
-		logx.As().Warn().Msg("No pipelines started, exiting upload controller")
+		logx.As().Warn().Msg("No pipelines started")
 		cancelCtx()  // No pipelines to run, cancel context to avoid hanging
 		close(ready) // Signal goroutine even when no pipelines
 		return done, false
