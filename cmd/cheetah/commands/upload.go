@@ -35,16 +35,6 @@ type UploaderStatus struct {
 }
 
 func drainChannel(ch chan UploaderStatus) {
-	// check if channel is already closed before entering loop
-	select {
-	case _, ok := <-ch:
-		if !ok {
-			logx.As().Trace().Msg("Uploader status channel already closed, no events to drain")
-			return
-		}
-	default:
-	}
-
 	// Drain uploaderStatus until closed so we wait for the uploader to finish.
 	// Keep a small summary to avoid noisy logs while providing useful final context.
 	count := 0
@@ -58,11 +48,14 @@ func drainChannel(ch chan UploaderStatus) {
 			Str("status", st.Status.String()).
 			Msg("uploader status event")
 	}
-	// channel closed: emit a concise summary
-	logx.As().Info().
-		Int("total_status_events", count).
-		Str("last_status", last.Status.String()).
-		Msg("uploader status channel closed; uploader terminated")
+
+	if count > 0 {
+		// channel closed: emit a concise summary
+		logx.As().Info().
+			Int("total_status_events", count).
+			Str("last_status", last.Status.String()).
+			Msg("uploader status channel closed; uploader terminated")
+	}
 }
 
 var uploadCmd = &cobra.Command{
@@ -598,7 +591,7 @@ func (uc *uploadController) prepareProcessors(ctx context.Context, pc config.Pip
 
 			err = gcs.Initialize(ctx) // Initialize client (e.g., establish connection, validate credentials)
 			if err != nil {
-				return nil, fmt.Errorf("failed to initialize S3 storage: %w", err)
+				return nil, fmt.Errorf("failed to initialize GCS storage: %w", err)
 			}
 
 			storages = append(storages, gcs)

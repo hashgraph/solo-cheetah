@@ -44,7 +44,7 @@ func expectUploaderStatus(t *testing.T, ch <-chan UploaderStatus, wait time.Dura
 			t.Fatalf("uploader status channel closed before initial status was received")
 		}
 		if st.Status != es {
-			t.Fatalf("expected initial status %q , got %q", es, st.Status)
+			t.Fatalf("expected initial status %q, got %q", es, st.Status)
 		}
 		return st
 	case <-time.After(wait):
@@ -289,7 +289,7 @@ pipelines:
 
 		expectUploaderStatus(t, uploadStatus, 200*time.Millisecond, Paused)
 
-		// Re-enable pipeline (simulate restart) by creating a new controller instance
+		// Re-enable pipeline (simulate restart via config change)
 		require.NoError(t, os.WriteFile(configFile, enabledCfg, 0644))
 
 		expectUploaderStatus(t, uploadStatus, 200*time.Millisecond, Restarted)

@@ -248,6 +248,9 @@ func (s *s3Handler) Initialize(ctx context.Context) error {
 			Msg("Bucket doesn't exist, trying in 1s...")
 
 		core.ApplyDelay(ctx, time.Second)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 	}
 
 	if err != nil {
@@ -256,7 +259,7 @@ func (s *s3Handler) Initialize(ctx context.Context) error {
 
 	logx.As().Trace().
 		Str("id", s.Info()).
-		Str("storage_type", TypeLocalDir).
+		Str("storage_type", s.storageType).
 		Msg("S3 storage handler created successfully")
 
 	return nil
