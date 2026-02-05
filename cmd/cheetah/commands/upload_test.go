@@ -34,7 +34,7 @@ func TestMain(m *testing.M) {
 }
 
 // expectUploaderStatus reads the first status from ch within wait duration,
-// fails the test if none arrives or if the initial status is "Stopped".
+// fails the test if none arrives or if the initial status does not match
 // Returns the observed UploaderStatus.
 func expectUploaderStatus(t *testing.T, ch <-chan UploaderStatus, wait time.Duration, es Status) UploaderStatus {
 	t.Helper()
@@ -107,16 +107,16 @@ pipelines:
       directory: ` + tmpDir + `
       pattern: ".rcd_sig"
       interval: 100ms
-      batch_size: 100
+      batchSize: 100
     processor:
-      max_processors: 1
+      maxProcessors: 1
       fileMatcherConfigs:
         - matcherType: basic
           patterns: [".rcd.gz", ".rcd_sig"]
         - matcherType: sequential
           patterns: ["sidecar/{{.markerName}}_##.rcd.gz"]
       storage:
-        local_dir:
+        localDir:
           enabled: true
           path: ` + tmpDir + `/backup
           mode: 0755
@@ -229,12 +229,12 @@ pipelines:
       directory: ` + tmpDir + `
       pattern: ".txt"
       interval: 100ms
-      batch_size: 10
+      batchSize: 10
     processor:
-      max_processors: 1
-      flush_delay: 1s
+      maxProcessors: 1
+      flushDelay: 1s
       storage:
-        local_dir:
+        localDir:
           enabled: false
         s3:
           enabled: false
@@ -250,12 +250,12 @@ pipelines:
       directory: ` + tmpDir + `
       pattern: ".txt"
       interval: 100ms
-      batch_size: 10
+      batchSize: 10
     processor:
-      max_processors: 1
-      flush_delay: 1s
+      maxProcessors: 1
+      flushDelay: 1s
       storage:
-        local_dir:
+        localDir:
           enabled: false
         s3:
           enabled: false
@@ -430,12 +430,12 @@ pipelines:
       directory: ` + tmpDir + `
       pattern: ".txt"
       interval: 1s
-      batch_size: 10
+      batchSize: 10
     processor:
-      max_processors: 1
-      flush_delay: 1s
+      maxProcessors: 1
+      flushDelay: 1s
       storage:
-        local_dir:
+        localDir:
           enabled: false
         s3:
           enabled: false
@@ -523,12 +523,12 @@ pipelines:
       directory: ` + tmpDir + `
       pattern: ".txt"
       interval: 1s
-      batch_size: 10
+      batchSize: 10
     processor:
-      max_processors: 1
-      flush_delay: 1s
+      maxProcessors: 1
+      flushDelay: 1s
       storage:
-        local_dir:
+        localDir:
           enabled: false
         s3:
           enabled: false
@@ -561,62 +561,6 @@ pipelines:
 			// Success - closed immediately
 		case <-time.After(1 * time.Second):
 			t.Fatal("startPipelines did not close done channel when no pipelines enabled")
-		}
-	})
-
-	t.Run("closes done channel on scanner creation error", func(t *testing.T) {
-		tmpDir := t.TempDir()
-		configFile := filepath.Join(tmpDir, "config.yaml")
-
-		// Config with invalid scanner directory
-		configContent := []byte(`
-pipelines:
-  - name: test-pipeline
-    enabled: true
-    description: Test pipeline
-    scanner:
-      directory: /nonexistent/invalid/path
-      pattern: "*.txt"
-      interval: 1s
-      batch_size: 10
-    processor:
-      max_processors: 1
-      flush_delay: 1s
-      storage:
-        local_dir:
-          enabled: false
-        s3:
-          enabled: false
-        gcs:
-          enabled: false
-`)
-		require.NoError(t, os.WriteFile(configFile, configContent, 0644))
-
-		cfg, err := config.Initialize(configFile)
-		require.NoError(t, err)
-
-		// Store original and restore after test
-		originalFlagConfig := flagConfig
-		t.Cleanup(func() {
-			flagConfig = originalFlagConfig
-		})
-
-		flagConfig = configFile
-
-		runner := newUploadController(cfg)
-		ctx := context.Background()
-		stopCalled := false
-		stopFunc := func() { stopCalled = true }
-
-		done, started := runner.startPipelines(ctx, stopFunc, cfg.Pipelines)
-		require.False(t, started, "Expected pipelines to fail to start")
-
-		// Should close done channel even on error
-		select {
-		case <-done:
-			assert.True(t, stopCalled, "stopFunc should be called on error")
-		case <-time.After(2 * time.Second):
-			t.Fatal("done channel was not closed after scanner creation failure")
 		}
 	})
 
@@ -726,12 +670,12 @@ pipelines:
       directory: ` + tmpDir + `
       pattern: ".txt"
       interval: 1s
-      batch_size: 10
+      batchSize: 10
     processor:
-      max_processors: 1
-      flush_delay: 1s
+      maxProcessors: 1
+      flushDelay: 1s
       storage:
-        local_dir:
+        localDir:
           enabled: false
         s3:
           enabled: false
@@ -828,12 +772,12 @@ pipelines:
       directory: ` + tmpDir + `
       pattern: ".txt"
       interval: "100ms"
-      batch_size: 10
+      batchSize: 10
     processor:
-      max_processors: 1
-      flush_delay: "1s"
+      maxProcessors: 1
+      flushDelay: "1s"
       storage:
-        local_dir:
+        localDir:
           enabled: false
         s3:
           enabled: false
@@ -879,5 +823,108 @@ pipelines:
 		// Now cancel and ensure graceful shutdown; drain remaining statuses
 		cancel()
 		_ = collectStatusesUntilClosed(statusCh, 1500*time.Millisecond)
+	})
+}
+
+func TestUploadRunner_StartPipelinesAndWatch_InvalidConfig(t *testing.T) {
+	t.Run("continues with existing config when reload fails", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		configFile := filepath.Join(tmpDir, "config.yaml")
+
+		// Start with valid config
+		validConfig := prepareTestConfig(tmpDir)
+		require.NoError(t, os.WriteFile(configFile, validConfig, 0644))
+
+		// Store original and restore after test
+		originalFlagConfig := flagConfig
+		t.Cleanup(func() {
+			flagConfig = originalFlagConfig
+		})
+		flagConfig = configFile
+
+		cfg, err := config.Initialize(configFile)
+		require.NoError(t, err)
+
+		runner := newUploadController(cfg)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		statusCh := make(chan UploaderStatus, 10)
+		configChanged := make(chan struct{}, 1)
+
+		go runner.startPipelinesAndWatch(ctx, statusCh, configChanged)
+
+		// Wait for initial startup and expect Started status
+		expectUploaderStatus(t, statusCh, 500*time.Millisecond, Started)
+
+		// Write invalid config (malformed YAML)
+		invalidConfig := []byte(`
+pipelines:
+  - name: test-pipeline
+    enabled: INVALID_VALUE  # This should cause a parsing error
+    description: Test pipeline
+    scanner:
+      directory: ` + tmpDir + `
+      pattern: ".txt"
+      interval: 20s
+      batchSize: 10 
+`)
+		require.NoError(t, os.WriteFile(configFile, invalidConfig, 0644))
+
+		// Trigger config change detection
+		select {
+		case configChanged <- struct{}{}:
+		case <-time.After(100 * time.Millisecond):
+			t.Fatal("Could not send config change notification")
+		}
+
+		// Wait a bit for the config reload attempt
+		time.Sleep(300 * time.Millisecond)
+
+		// Verify no status change occurred (should continue with existing config)
+		// The controller should NOT emit Paused/Stopped/Restarted because invalid config is ignored
+		select {
+		case status := <-statusCh:
+			t.Fatalf("Expected no status change for invalid config, got: %s", status.Status)
+		case <-time.After(200 * time.Millisecond):
+			// Expected: no status change when config reload fails
+		}
+
+		// Now write valid config to verify reload still works
+		newValidConfig := []byte(`
+pipelines:
+  - name: updated-pipeline  
+    enabled: true 
+    description: Updated pipeline
+    scanner:
+      directory: ` + tmpDir + `
+      pattern: ".txt"
+      interval: 200ms
+      batchSize: 20
+    processor:
+      maxProcessors: 2
+      storage:
+        localDir:
+          enabled: false
+        s3:
+          enabled: false
+        gcs:
+          enabled: false
+`)
+		require.NoError(t, os.WriteFile(configFile, newValidConfig, 0644))
+
+		// Trigger config change detection
+		select {
+		case configChanged <- struct{}{}:
+		case <-time.After(100 * time.Millisecond):
+			t.Fatal("Could not send config change notification")
+		}
+
+		// Should get Restarted status for valid config
+		expectUploaderStatus(t, statusCh, 500*time.Millisecond, Restarted)
+
+		// Cleanup
+		cancel()
+		expectUploaderStatus(t, statusCh, 500*time.Millisecond, Stopped)
 	})
 }

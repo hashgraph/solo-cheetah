@@ -19,6 +19,7 @@ import (
 	"golang.hedera.com/solo-cheetah/pkg/sniff"
 )
 
+// Status represents the current state of the uploader pipelines.
 type Status string
 
 const Started Status = "Started"
@@ -30,10 +31,12 @@ func (s Status) String() string {
 	return string(s)
 }
 
+// UploaderStatus is a struct that encapsulates the status of the uploader pipelines.
 type UploaderStatus struct {
 	Status Status
 }
 
+// reportStatus sends the current status of the uploader pipelines to the provided channel.
 func reportStatus(ch chan UploaderStatus, status Status) {
 	select {
 	case ch <- UploaderStatus{Status: status}:
@@ -42,6 +45,7 @@ func reportStatus(ch chan UploaderStatus, status Status) {
 	}
 }
 
+// drainChannel consumes all remaining status updates from the channel until it is closed.
 func drainChannel(ch chan UploaderStatus) {
 	// Drain uploaderStatus until closed so we wait for the uploader to finish.
 	// Keep a small summary to avoid noisy logs while providing useful final context.
@@ -232,7 +236,7 @@ func (uc *uploadController) run(ctx context.Context) error {
 //   - probeInterval: How often to check for configuration changes (e.g., 30s)
 //
 // Returns:
-//   - chan struct{}: A channel that is closed when the upload controller has fully stopped.
+//   - chan UploaderStatus: A channel that is closed when the upload controller has fully stopped.
 //     Callers should wait on this channel to ensure graceful shutdown.
 //
 // Example:
@@ -349,7 +353,7 @@ func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, statusCh
 			logger.Info().Msg("Configuration change detected, applying changes...")
 
 			// Try to parse and reload configuration
-			newCfg, err := config.Initialize(flagConfig)
+			newCfg, err := config.Initialize(uc.cfg.Path)
 			if err != nil {
 				logx.As().Error().Err(err).Msg("Failed to initialize config, continuing with existing config")
 				continue
@@ -377,7 +381,7 @@ func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, statusCh
 			}
 			logger = logx.As()
 
-			logger.Info().Any("config", uc.cfg).Msg("Reloaded Configuration change, attempting to restart pipelines with new config")
+			logger.Info().Any("config", uc.cfg).Msg("Reloaded configuration change, attempting to restart pipelines with new config")
 
 			// restart all pipelines with new configuration
 			ctxPipeline, cancelPipelineCtx = context.WithCancel(ctx)

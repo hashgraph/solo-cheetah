@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/spf13/viper"
+	"golang.hedera.com/solo-cheetah/internal/core"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"golang.hedera.com/solo-cheetah/pkg/sniff"
@@ -169,6 +170,19 @@ func Initialize(path string) (*Config, error) {
 		return nil, fmt.Errorf("failed to unmarshal configuration: %w", err)
 	}
 
+	initializeNestedStructs(cfg)
+
+	// Set values for the pipeline configuration using env vars.
+	// We need this because currently viper won't override the array configuration elements using the env vars.
+	err := overridePipelineConfigWithEnvVars(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := Validate(cfg); err != nil {
+		return nil, fmt.Errorf("configuration validation failed: %w", err)
+	}
+
 	stat, err := os.Stat(path)
 	if err != nil {
 		return nil, fmt.Errorf("failed to stat config file: %w", err)
@@ -184,19 +198,78 @@ func Initialize(path string) (*Config, error) {
 	cfg.LastModTime = stat.ModTime()
 	cfg.Hash = hash
 
-	initializeNestedStructs(cfg)
-
-	// Set values for the pipeline configuration using env vars.
-	// We need this because currently viper won't override the array configuration elements using the env vars.
-	err = overridePipelineConfigWithEnvVars(cfg)
-	if err != nil {
-		return nil, err
-	}
-
 	return cfg, nil
 }
 
-// initializeNestedStructs ensures all nested structs are initialized.
+// Validate checks the configuration for any invalid values and returns an error if any issues are found.
+func Validate(cfg *Config) error {
+	for i, pipeline := range cfg.Pipelines {
+		if pipeline.Scanner != nil {
+			// validate scanner pattern is a valid file extension
+			if pipeline.Scanner.Pattern != "" && !core.IsFileExtension(pipeline.Scanner.Pattern) {
+				return fmt.Errorf("pipeline[%d].scanner.pattern: invalid file extension '%s'; enter extension without * or regex characters; i.e. '.rcd.gz'", i, pipeline.Scanner.Pattern)
+			}
+
+			// Validate interval is a valid duration
+			if pipeline.Scanner.Interval != "" {
+				if _, err := time.ParseDuration(pipeline.Scanner.Interval); err != nil {
+					return fmt.Errorf("pipeline[%d].scanner.interval: invalid duration '%s': %w", i, pipeline.Scanner.Interval, err)
+				}
+			}
+
+			// Validate batch_size is positive
+			if pipeline.Scanner.BatchSize <= 0 {
+				return fmt.Errorf("pipeline[%d].scanner.batchSize: must be positive, got %d", i, pipeline.Scanner.BatchSize)
+			}
+		}
+
+		if pipeline.Processor != nil {
+			// Validate max_processors is positive
+			if pipeline.Processor.MaxProcessors <= 0 {
+				return fmt.Errorf("pipeline[%d].processor.maxProcessors: must be positive, got %d", i, pipeline.Processor.MaxProcessors)
+			}
+
+			// Validate flush_delay is a valid duration
+			if pipeline.Processor.FlushDelay != "" {
+				if _, err := time.ParseDuration(pipeline.Processor.FlushDelay); err != nil {
+					return fmt.Errorf("pipeline[%d].processor.flushDelay: invalid duration '%s': %w", i, pipeline.Processor.FlushDelay, err)
+				}
+			}
+
+			// Validate backoff_delay is a valid duration
+			if pipeline.Processor.BackoffDelay != "" {
+				if _, err := time.ParseDuration(pipeline.Processor.BackoffDelay); err != nil {
+					return fmt.Errorf("pipeline[%d].processor.backoffDelay: invalid duration '%s': %w", i, pipeline.Processor.BackoffDelay, err)
+				}
+			}
+
+			// Validate marker check config
+			if pipeline.Processor.MarkerCheckConfig != nil {
+				if pipeline.Processor.MarkerCheckConfig.CheckInterval != "" {
+					if _, err := time.ParseDuration(pipeline.Processor.MarkerCheckConfig.CheckInterval); err != nil {
+						return fmt.Errorf("pipeline[%d].processor.markerCheckConfig.checkInterval: invalid duration '%s': %w", i, pipeline.Processor.MarkerCheckConfig.CheckInterval, err)
+					}
+				}
+
+				if pipeline.Processor.MarkerCheckConfig.MaxAttempts <= 0 {
+					return fmt.Errorf("pipeline[%d].processor.markerCheckConfig.maxAttempts: must be positive, got %d", i, pipeline.Processor.MarkerCheckConfig.MaxAttempts)
+				}
+
+				if pipeline.Processor.MarkerCheckConfig.MinSize < 0 {
+					return fmt.Errorf("pipeline[%d].processor.markerCheckConfig.minSize: must be non-negative, got %d", i, pipeline.Processor.MarkerCheckConfig.MinSize)
+				}
+			}
+
+			// Validate retry config
+			if pipeline.Processor.Retry != nil && pipeline.Processor.Retry.Limit < 0 {
+				return fmt.Errorf("pipeline[%d].processor.retry.limit: must be non-negative, got %d", i, pipeline.Processor.Retry.Limit)
+			}
+		}
+	}
+
+	return nil
+}
+
 func initializeNestedStructs(cfg *Config) {
 	if cfg.Profiling == nil {
 		cfg.Profiling = &sniff.ProfilingConfig{Enabled: false}
@@ -204,10 +277,34 @@ func initializeNestedStructs(cfg *Config) {
 
 	for _, pipeline := range cfg.Pipelines {
 		if pipeline.Scanner == nil {
-			pipeline.Scanner = &ScannerConfig{}
+			pipeline.Scanner = &ScannerConfig{
+				Directory: ".",
+				Pattern:   "",
+				Interval:  "5m", // default scan interval
+				BatchSize: 10,   // default batch size
+			}
 		}
 		if pipeline.Processor == nil {
-			pipeline.Processor = &ProcessorConfig{}
+			pipeline.Processor = &ProcessorConfig{
+				MaxProcessors:      1, // default to 1 processor if not specified
+				FileMatcherConfigs: []FileMatcherConfig{},
+				FlushDelay:         "150ms", // default flush delay
+				BackoffDelay:       "100ms", // default backoff delay
+				MarkerCheckConfig: &MarkerCheckConfig{
+					MinSize:       0,
+					MaxAttempts:   3,
+					CheckInterval: "100ms",
+				},
+				Retry: &RetryConfig{
+					Limit: 3, // default retry limit
+				},
+			}
+		}
+
+		if pipeline.Processor.Retry == nil {
+			pipeline.Processor.Retry = &RetryConfig{
+				Limit: 3, // default retry limit
+			}
 		}
 
 		if pipeline.Processor.MarkerCheckConfig == nil {

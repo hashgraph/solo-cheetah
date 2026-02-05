@@ -20,11 +20,17 @@ type localDirectoryHandler struct {
 
 // ensureDirExists checks if the local directory exists. If it doesn't, it creates the directory.
 func (d *localDirectoryHandler) ensureDirExists(ctx context.Context) error {
-	if _, exists := fsx.PathExists(d.dirConfig.Path); exists {
+	info, exists := fsx.PathExists(d.dirConfig.Path)
+	if exists {
+		if !info.IsDir() {
+			return fmt.Errorf("path exists but is not a directory: %s", d.dirConfig.Path)
+		}
+
 		logx.As().Trace().
 			Str("storage_type", d.Type()).
 			Str("path", d.dirConfig.Path).
-			Msg("Directory already exists and was previously checked")
+			Msg("Directory already exists")
+
 		return nil
 	}
 

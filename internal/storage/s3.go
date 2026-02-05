@@ -260,7 +260,7 @@ func (s *s3Handler) Initialize(ctx context.Context) error {
 	logx.As().Trace().
 		Str("id", s.Info()).
 		Str("storage_type", s.storageType).
-		Msg("S3 storage handler created successfully")
+		Msg("S3 storage handler initialized successfully")
 
 	return nil
 }
