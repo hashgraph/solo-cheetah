@@ -83,6 +83,7 @@ type ProcessorResult struct {
 type Storage interface {
 	Info() string
 	Type() string
+	Initialize(ctx context.Context) error
 	Put(ctx context.Context, item ScannerResult, candidates []string, stored chan<- StorageResult)
 }
 
