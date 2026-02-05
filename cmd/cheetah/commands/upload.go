@@ -34,6 +34,14 @@ type UploaderStatus struct {
 	Status Status
 }
 
+func reportStatus(ch chan UploaderStatus, status Status) {
+	select {
+	case ch <- UploaderStatus{Status: status}:
+	default:
+		logx.As().Warn().Str("status", status.String()).Msg("Status channel full, dropping status")
+	}
+}
+
 func drainChannel(ch chan UploaderStatus) {
 	// Drain uploaderStatus until closed so we wait for the uploader to finish.
 	// Keep a small summary to avoid noisy logs while providing useful final context.
@@ -233,7 +241,7 @@ func (uc *uploadController) run(ctx context.Context) error {
 //	 	// See: drainChannel function for example of how to consume the status channel without blocking
 func (uc *uploadController) startUpload(ctx context.Context, probeInterval time.Duration) chan UploaderStatus {
 	// buffered so status sends from inner goroutines do not block
-	statusCh := make(chan UploaderStatus, 1)
+	statusCh := make(chan UploaderStatus, 50)
 
 	// Create config probe to watch for configuration changes
 	probe := config.NewChangeProbe(uc.cfg)
@@ -287,6 +295,7 @@ func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, statusCh
 	var cancelPipelineCtx context.CancelFunc
 	var pipelinesDone chan struct{} // closed when all pipelines have stopped
 	var pipelineStarted bool
+
 	defer func() {
 		logx.As().Info().Msg("Upload controller shutting down, stopping all pipelines...")
 		if cancelPipelineCtx != nil {
@@ -299,11 +308,9 @@ func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, statusCh
 		}
 
 		logx.As().Info().Msg("All pipelines stopped, upload controller shutdown complete")
+
 		// send final stopped status if possible (non-blocking due to buffer)
-		select {
-		case statusCh <- UploaderStatus{Status: Stopped}:
-		default:
-		}
+		reportStatus(statusCh, Stopped)
 
 		logx.As().Info().Msg("Closing uploader status channel")
 		close(statusCh)
@@ -317,16 +324,10 @@ func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, statusCh
 	ctxPipeline, cancelPipelineCtx = context.WithCancel(ctx)
 	pipelinesDone, pipelineStarted = uc.startPipelines(ctxPipeline, cancelPipelineCtx, pipelines)
 	if pipelineStarted {
-		select {
-		case statusCh <- UploaderStatus{Status: Started}:
-		default:
-		}
+		reportStatus(statusCh, Started)
 		logx.As().Info().Msg("Uploader pipelines started successfully")
 	} else {
-		select {
-		case statusCh <- UploaderStatus{Status: Paused}:
-		default:
-		}
+		reportStatus(statusCh, Paused)
 		logx.As().Warn().Msg("Uploader pipelines paused; waiting for configuration changes...")
 	}
 
@@ -382,17 +383,11 @@ func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, statusCh
 			ctxPipeline, cancelPipelineCtx = context.WithCancel(ctx)
 			pipelinesDone, pipelineStarted = uc.startPipelines(ctxPipeline, cancelPipelineCtx, pipelines)
 			if pipelineStarted {
-				select {
-				case statusCh <- UploaderStatus{Status: Restarted}:
-				default:
-				}
-				logger.Info().Msg("Uploader pipelines restarted successfully after configuration change")
+				reportStatus(statusCh, Restarted)
+				logx.As().Info().Msg("Uploader pipelines restarted successfully")
 			} else {
-				select {
-				case statusCh <- UploaderStatus{Status: Paused}:
-				default:
-				}
-				logger.Warn().Msg("Uploader pipelines paused after configuration change; waiting for next configuration change...")
+				reportStatus(statusCh, Paused)
+				logx.As().Warn().Msg("Uploader pipelines paused; waiting for configuration changes...")
 			}
 		}
 	}
