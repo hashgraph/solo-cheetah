@@ -348,19 +348,19 @@ func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, statusCh
 
 			logger.Info().Msg("Configuration change detected, applying changes...")
 
+			// Try to parse and reload configuration
+			newCfg, err := config.Initialize(flagConfig)
+			if err != nil {
+				logx.As().Error().Err(err).Msg("Failed to initialize config, continuing with existing config")
+				continue
+			}
+
 			if cancelPipelineCtx != nil {
 				cancelPipelineCtx() // stop all pipelines
 			}
 
 			if pipelinesDone != nil {
 				<-pipelinesDone // Wait for all pipelines to actually stop
-			}
-
-			// Reload configuration
-			newCfg, err := config.Initialize(flagConfig)
-			if err != nil {
-				logx.As().Error().Err(err).Msg("Failed to initialize config")
-				return // exit on config load failure, defer will close the finished channel
 			}
 
 			// Update controller's config with mutex protection
