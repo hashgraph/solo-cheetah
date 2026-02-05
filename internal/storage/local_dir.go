@@ -176,6 +176,10 @@ func (d *localDirectoryHandler) prepareUploadInfo(src string, dest string, check
 	}, nil
 }
 
+func (d *localDirectoryHandler) Initialize(ctx context.Context) error {
+	return d.ensureDirExists(ctx)
+}
+
 // NewLocalDir creates a new local directory storage handler for file system-based storage.
 //
 // The handler provides:

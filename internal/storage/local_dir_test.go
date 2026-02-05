@@ -2,12 +2,13 @@ package storage
 
 import (
 	"context"
-	"github.com/stretchr/testify/assert"
-	"golang.hedera.com/solo-cheetah/internal/config"
-	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"golang.hedera.com/solo-cheetah/internal/config"
+	"golang.hedera.com/solo-cheetah/pkg/fsx"
 )
 
 func TestLocalDirectoryHandler_EnsureDirExists(t *testing.T) {

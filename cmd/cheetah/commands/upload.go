@@ -35,6 +35,16 @@ type UploaderStatus struct {
 }
 
 func drainChannel(ch chan UploaderStatus) {
+	// check if channel is already closed before entering loop
+	select {
+	case _, ok := <-ch:
+		if !ok {
+			logx.As().Trace().Msg("Uploader status channel already closed, no events to drain")
+			return
+		}
+	default:
+	}
+
 	// Drain uploaderStatus until closed so we wait for the uploader to finish.
 	// Keep a small summary to avoid noisy logs while providing useful final context.
 	count := 0
@@ -52,7 +62,7 @@ func drainChannel(ch chan UploaderStatus) {
 	logx.As().Info().
 		Int("total_status_events", count).
 		Str("last_status", last.Status.String()).
-		Msg("uploader status channel closed; uploader finished")
+		Msg("uploader status channel closed; uploader terminated")
 }
 
 var uploadCmd = &cobra.Command{
@@ -186,9 +196,10 @@ func (uc *uploadController) run(ctx context.Context) error {
 		return fmt.Errorf("config-check-interval must be positive, got: %v", configCheckInterval)
 	}
 
-	uploaderStatus := uc.startUpload(ctx, configCheckInterval)
+	statusCh := uc.startUpload(ctx, configCheckInterval)
 
 	logx.As().Info().Msg("Upload controller is running. Press Ctrl+C to stop.")
+
 	// Wait for signal or context cancellation
 	select {
 	case s := <-sigCh:
@@ -196,19 +207,12 @@ func (uc *uploadController) run(ctx context.Context) error {
 			Str("signal", s.String()).
 			Msg("Received exit signal, stopping pipelines...")
 		cancelFunc() // cancel context to stop upload controller
-	case st, ok := <-uploaderStatus:
-		if !ok {
-			logx.As().Trace().Msg("Upload pipeline channel closed (no status)")
-		} else {
-			logx.As().Trace().Str("status", st.Status.String()).Msg("Received uploader status")
-		}
 	case <-ctx.Done():
 		logx.As().Info().Msg("Context cancelled externally; initiating shutdown")
-		cancelFunc() // ensure child context cancellation, though ctx may already be done
 	}
 
 	logx.As().Info().Msg("Waiting for upload controller to finish shutdown...")
-	drainChannel(uploaderStatus)
+	drainChannel(statusCh)
 
 	return nil
 }
@@ -231,14 +235,12 @@ func (uc *uploadController) run(ctx context.Context) error {
 //
 // Example:
 //
-//	uploaderStatus := uc.startUpload(ctx, 30*time.Second)
-//	// Also Drain until the channel is closed to ensure full shutdown
-//	for st := range uploaderStatus {
-//		logx.As().Trace().Str("status", st.Status).Msg("Received uploader status")
-//	}
+//		uploaderStatus := uc.startUpload(ctx, 30*time.Second)
+//		// Also Drain until the channel is closed to ensure full shutdown
+//	 	// See: drainChannel function for example of how to consume the status channel without blocking
 func (uc *uploadController) startUpload(ctx context.Context, probeInterval time.Duration) chan UploaderStatus {
 	// buffered so status sends from inner goroutines do not block
-	uploaderStatus := make(chan UploaderStatus, 10)
+	statusCh := make(chan UploaderStatus, 1)
 
 	// Create config probe to watch for configuration changes
 	probe := config.NewChangeProbe(uc.cfg)
@@ -248,9 +250,9 @@ func (uc *uploadController) startUpload(ctx context.Context, probeInterval time.
 	go probe.ProbeChanges(ctx, probeInterval, ch)
 
 	// start upload controller to manage pipelines
-	go uc.startPipelinesAndWatch(ctx, uploaderStatus, ch)
+	go uc.startPipelinesAndWatch(ctx, statusCh, ch)
 
-	return uploaderStatus
+	return statusCh
 }
 
 // startPipelinesAndWatch manages the complete lifecycle of all configured pipelines
@@ -293,20 +295,24 @@ func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, statusCh
 	var pipelinesDone chan struct{} // closed when all pipelines have stopped
 	var pipelineStarted bool
 	defer func() {
+		logx.As().Info().Msg("Upload controller shutting down, stopping all pipelines...")
 		if cancelPipelineCtx != nil {
 			cancelPipelineCtx() // stop all pipelines
 		}
 
+		logx.As().Info().Msg("Waiting for pipelines to stop...")
 		if pipelinesDone != nil {
 			<-pipelinesDone // Wait for pipelines to finish (receive final status)
 		}
 
+		logx.As().Info().Msg("All pipelines stopped, upload controller shutdown complete")
 		// send final stopped status if possible (non-blocking due to buffer)
 		select {
 		case statusCh <- UploaderStatus{Status: Stopped}:
 		default:
 		}
 
+		logx.As().Info().Msg("Closing uploader status channel")
 		close(statusCh)
 	}()
 
@@ -448,13 +454,6 @@ func (uc *uploadController) startPipelines(ctx context.Context, cancelCtx contex
 		<-ready   // Block until we signal that all wg.Add() calls are done
 		wg.Wait() // Now safe to wait - no more wg.Add() calls will happen
 
-		// Log total execution time if any pipelines were started
-		if totalStarted > 0 {
-			logx.As().Info().Int("total", totalStarted).
-				Strs("pipelines", pipelineIds).
-				Str("total_time", logx.ExecutionTime()).Msg("All pipelines have stopped")
-		}
-
 		close(done) // Always close done, regardless of error path
 	}()
 
@@ -490,7 +489,7 @@ func (uc *uploadController) startPipelines(ctx context.Context, cancelCtx contex
 		}
 
 		// Prepare processors
-		pc, err := uc.prepareProcessors(pipeline)
+		pc, err := uc.prepareProcessors(ctx, pipeline)
 		if err != nil {
 			logx.As().Error().Err(err).Str("pipeline", pipeline.Name).Msg("Failed to prepare processor dependencies")
 			cancelCtx()  // Trigger shutdown of other pipelines
@@ -559,7 +558,7 @@ func (uc *uploadController) startPipelines(ctx context.Context, cancelCtx contex
 //	  - Creates 4 processor instances
 //	  - Each processor has its own S3 storage handler
 //	  - All 4 processors can upload to S3 in parallel
-func (uc *uploadController) prepareProcessors(pc config.PipelineConfig) ([]core.Processor, error) {
+func (uc *uploadController) prepareProcessors(ctx context.Context, pc config.PipelineConfig) ([]core.Processor, error) {
 	// initialize processors
 	var processors []core.Processor
 	for i := 0; i < pc.Processor.MaxProcessors; i++ {
@@ -582,6 +581,11 @@ func (uc *uploadController) prepareProcessors(pc config.PipelineConfig) ([]core.
 				return nil, fmt.Errorf("failed to create S3 storage: %w", err)
 			}
 
+			err = s3.Initialize(ctx) // Initialize client (e.g., establish connection, validate credentials)
+			if err != nil {
+				return nil, fmt.Errorf("failed to initialize S3 storage: %w", err)
+			}
+
 			storages = append(storages, s3)
 		}
 
@@ -590,6 +594,11 @@ func (uc *uploadController) prepareProcessors(pc config.PipelineConfig) ([]core.
 				*pc.Processor.Storage.GCS, *pc.Processor.Retry, pc.Scanner.Directory)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create GCS storage: %w", err)
+			}
+
+			err = gcs.Initialize(ctx) // Initialize client (e.g., establish connection, validate credentials)
+			if err != nil {
+				return nil, fmt.Errorf("failed to initialize S3 storage: %w", err)
 			}
 
 			storages = append(storages, gcs)
