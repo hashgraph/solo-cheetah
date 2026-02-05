@@ -180,6 +180,7 @@ func (uc *uploadController) run(ctx context.Context) error {
 	defer signal.Stop(sigCh) // Stop signal notification on exit
 
 	// Start profiling with controller's config
+	// this config access is safe because it occurs before config hot reload is initialized.
 	if uc.cfg.Profiling != nil {
 		err := sniff.Start(ctx, *uc.cfg.Profiling)
 		if err != nil {
@@ -334,7 +335,6 @@ func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, statusCh
 	// listen for configuration changes
 	logger := logx.As()
 	for {
-		logger.Info().Msg("Upload controller waiting for configuration changes...")
 		select {
 		case <-ctx.Done():
 			logger.Trace().Msg("Upload controller stopping due to context cancellation")
