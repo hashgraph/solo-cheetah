@@ -376,10 +376,10 @@ func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, statusCh
 			// reinitialize logger
 			err = logx.Initialize(uc.cfg.Log)
 			if err != nil {
-				logger.Error().Err(err).Msg("Failed to re-initialize logger after config reload")
-				return // exit on logger init failure, defer will close the finished channel
+				logger.Error().Err(err).Msg("Failed to re-initialize logger after config reload; continuing with existing logger configuration")
+			} else {
+				logger = logx.As()
 			}
-			logger = logx.As()
 
 			logger.Info().Any("config", uc.cfg).Msg("Reloaded configuration change, attempting to restart pipelines with new config")
 
@@ -563,6 +563,11 @@ func (uc *uploadController) prepareProcessors(ctx context.Context, pc config.Pip
 				return nil, fmt.Errorf("failed to create LocalDir storage: %w", err)
 			}
 
+			err = localDir.Initialize(ctx, storage.MaxStorageCreationAttempts) // Initialize client (e.g., create directory, validate permissions)
+			if err != nil {
+				return nil, fmt.Errorf("failed to initialize LocalDir storage: %w", err)
+			}
+
 			storages = append(storages, localDir)
 		}
 
@@ -573,7 +578,7 @@ func (uc *uploadController) prepareProcessors(ctx context.Context, pc config.Pip
 				return nil, fmt.Errorf("failed to create S3 storage: %w", err)
 			}
 
-			err = s3.Initialize(ctx) // Initialize client (e.g., establish connection, validate credentials)
+			err = s3.Initialize(ctx, storage.MaxStorageCreationAttempts) // Initialize client (e.g., establish connection, validate credentials)
 			if err != nil {
 				return nil, fmt.Errorf("failed to initialize S3 storage: %w", err)
 			}
@@ -588,7 +593,7 @@ func (uc *uploadController) prepareProcessors(ctx context.Context, pc config.Pip
 				return nil, fmt.Errorf("failed to create GCS storage: %w", err)
 			}
 
-			err = gcs.Initialize(ctx) // Initialize client (e.g., establish connection, validate credentials)
+			err = gcs.Initialize(ctx, storage.MaxStorageCreationAttempts) // Initialize client (e.g., establish connection, validate credentials)
 			if err != nil {
 				return nil, fmt.Errorf("failed to initialize GCS storage: %w", err)
 			}

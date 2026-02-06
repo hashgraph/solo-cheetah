@@ -2,11 +2,13 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 )
@@ -83,7 +85,7 @@ func TestLocalDirectoryHandler_Initialize(t *testing.T) {
 		}, config.RetryConfig{Limit: 1}, tempDir)
 		assert.NoError(t, err)
 
-		err = h.Initialize(context.Background())
+		err = h.Initialize(context.Background(), 1)
 		assert.NoError(t, err)
 
 		// Verify directory still exists
@@ -105,7 +107,7 @@ func TestLocalDirectoryHandler_Initialize(t *testing.T) {
 		_, exists := fsx.PathExists(targetDir)
 		assert.False(t, exists)
 
-		err = h.Initialize(context.Background())
+		err = h.Initialize(context.Background(), 1)
 		assert.NoError(t, err)
 
 		// Verify directory was created
@@ -128,7 +130,7 @@ func TestLocalDirectoryHandler_Initialize(t *testing.T) {
 		}, config.RetryConfig{Limit: 1}, tempDir)
 		assert.NoError(t, err)
 
-		err = h.Initialize(context.Background())
+		err = h.Initialize(context.Background(), 1)
 		assert.Error(t, err)
 		assert.Contains(t, err.Error(), "path exists but is not a directory")
 	})
@@ -146,9 +148,8 @@ func TestLocalDirectoryHandler_Initialize(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel() // Cancel context immediately
 
-		err = h.Initialize(ctx)
-		// Since ensureDirExists doesn't check context, this will still succeed
-		// but in a real implementation that respects context, it would fail
-		assert.NoError(t, err)
+		err = h.Initialize(ctx, 1)
+		require.Error(t, err)
+		assert.True(t, errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
 	})
 }

@@ -206,7 +206,7 @@ func Validate(cfg *Config) error {
 	for i, pipeline := range cfg.Pipelines {
 		if pipeline.Scanner != nil {
 			// validate scanner pattern is a valid file extension
-			if pipeline.Scanner.Pattern != "" && !core.IsFileExtension(pipeline.Scanner.Pattern) {
+			if pipeline.Scanner.Pattern != "" && (!core.IsFileExtension(pipeline.Scanner.Pattern) || strings.ContainsAny(pipeline.Scanner.Pattern, "*?[]{}()|+^$\\")) {
 				return fmt.Errorf("pipeline[%d].scanner.pattern: invalid file extension '%s'; enter extension without * or regex characters; i.e. '.rcd.gz'", i, pipeline.Scanner.Pattern)
 			}
 

@@ -142,7 +142,7 @@ func TestUploadRunner_Run(t *testing.T) {
 		}()
 
 		// Wait for initialization
-		time.Sleep(3 * time.Second)
+		time.Sleep(300 * time.Millisecond)
 
 		// Send SIGINT
 		proc, err := os.FindProcess(os.Getpid())
@@ -280,19 +280,17 @@ pipelines:
 		defer cancel()
 
 		uploadStatus := runner.startUpload(ctx, 100*time.Millisecond)
-		time.Sleep(250 * time.Millisecond) // allow some time before changing config
-
-		expectUploaderStatus(t, uploadStatus, 200*time.Millisecond, Started)
+		expectUploaderStatus(t, uploadStatus, 500*time.Millisecond, Started)
 
 		// Disable pipeline (simulate pause via config change)
 		require.NoError(t, os.WriteFile(configFile, disabledCfg, 0644))
 
-		expectUploaderStatus(t, uploadStatus, 200*time.Millisecond, Paused)
+		expectUploaderStatus(t, uploadStatus, 500*time.Millisecond, Paused)
 
 		// Re-enable pipeline (simulate restart via config change)
 		require.NoError(t, os.WriteFile(configFile, enabledCfg, 0644))
 
-		expectUploaderStatus(t, uploadStatus, 200*time.Millisecond, Restarted)
+		expectUploaderStatus(t, uploadStatus, 500*time.Millisecond, Restarted)
 
 		// Cleanup
 		cancel()

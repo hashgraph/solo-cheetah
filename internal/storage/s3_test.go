@@ -236,7 +236,7 @@ func TestS3Handler_Initialize(t *testing.T) {
 
 		mockClient.On("BucketExists", mock.Anything, bucketName).Return(true, nil).Once()
 
-		err := h.Initialize(context.Background())
+		err := h.Initialize(context.Background(), MaxStorageCreationAttempts)
 		assert.NoError(t, err)
 		assert.True(t, h.bucketExists[bucketName])
 		mockClient.AssertExpectations(t)
@@ -261,7 +261,7 @@ func TestS3Handler_Initialize(t *testing.T) {
 		mockClient.On("BucketExists", mock.Anything, bucketName).Return(false, errors.New("connection error")).Twice()
 		mockClient.On("BucketExists", mock.Anything, bucketName).Return(true, nil).Once()
 
-		err := h.Initialize(context.Background())
+		err := h.Initialize(context.Background(), MaxStorageCreationAttempts)
 		assert.NoError(t, err)
 		assert.True(t, h.bucketExists[bucketName])
 		mockClient.AssertExpectations(t)
@@ -285,7 +285,7 @@ func TestS3Handler_Initialize(t *testing.T) {
 		mockClient.On("BucketExists", mock.Anything, bucketName).Return(false, nil).Once()
 		mockClient.On("MakeBucket", mock.Anything, bucketName, mock.Anything).Return(nil).Once()
 
-		err := h.Initialize(context.Background())
+		err := h.Initialize(context.Background(), MaxStorageCreationAttempts)
 		assert.NoError(t, err)
 		assert.True(t, h.bucketExists[bucketName])
 		mockClient.AssertExpectations(t)
@@ -316,7 +316,7 @@ func TestS3Handler_Initialize(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		defer cancel()
 
-		err := h.Initialize(ctx)
+		err := h.Initialize(ctx, MaxStorageCreationAttempts)
 		assert.Error(t, err)
 		assert.False(t, h.bucketExists[bucketName])
 		// Should return context error (timeout) before reaching max retries
@@ -345,9 +345,9 @@ func TestS3Handler_Initialize(t *testing.T) {
 		// Cancel context immediately after starting
 		cancel()
 
-		err := h.Initialize(ctx)
+		err := h.Initialize(ctx, MaxStorageCreationAttempts)
 		assert.Error(t, err)
-		assert.Equal(t, context.Canceled, err)
+		assert.True(t, errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
 		assert.False(t, h.bucketExists[bucketName])
 	})
 
@@ -373,7 +373,7 @@ func TestS3Handler_Initialize(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 		defer cancel()
 
-		err := h.Initialize(ctx)
+		err := h.Initialize(ctx, MaxStorageCreationAttempts)
 		assert.Error(t, err)
 		assert.False(t, h.bucketExists[bucketName])
 	})

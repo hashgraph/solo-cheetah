@@ -18,8 +18,12 @@ type localDirectoryHandler struct {
 	retryConfig config.RetryConfig
 }
 
-// ensureDirExists checks if the local directory exists. If it doesn't, it creates the directory.
 func (d *localDirectoryHandler) ensureDirExists(ctx context.Context) error {
+	// Check if context is cancelled before starting
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	info, exists := fsx.PathExists(d.dirConfig.Path)
 	if exists {
 		if !info.IsDir() {
@@ -32,6 +36,11 @@ func (d *localDirectoryHandler) ensureDirExists(ctx context.Context) error {
 			Msg("Directory already exists")
 
 		return nil
+	}
+
+	// Check context again before creating directory
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	logx.As().Debug().
@@ -182,7 +191,7 @@ func (d *localDirectoryHandler) prepareUploadInfo(src string, dest string, check
 	}, nil
 }
 
-func (d *localDirectoryHandler) Initialize(ctx context.Context) error {
+func (d *localDirectoryHandler) Initialize(ctx context.Context, maxAttempts int) error {
 	return d.ensureDirExists(ctx)
 }
 

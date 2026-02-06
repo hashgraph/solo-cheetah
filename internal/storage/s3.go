@@ -14,6 +14,8 @@ import (
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 )
 
+const MaxStorageCreationAttempts = 300
+
 type s3Handler struct {
 	*handler
 	client       s3Client
@@ -223,15 +225,15 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 // Initialize ensures that the S3 bucket exists before any file uploads.
 // It should be called before starting to process any marker files to ensure that the bucket is ready for uploads.
 // It implements a retry mechanism to handle cases where the S3 service may not be immediately available (e.g., in a Kubernetes cluster).
-func (s *s3Handler) Initialize(ctx context.Context) error {
+func (s *s3Handler) Initialize(ctx context.Context, maxAttempts int) error {
 	var err error
-	for i := 0; i < 300; i++ {
+	for i := 0; i < maxAttempts; i++ {
 		err = s.ensureBucketExists(ctx)
 		if err == nil {
 			logx.As().Info().
 				Str("storage_type", s.storageType).
 				Int("attempt", i).
-				Int("max_attempts", 300).
+				Int("max_attempts", maxAttempts).
 				Str("bucket", s.bucketConfig.Bucket).
 				Str("id", s.Info()).
 				Msg("Bucket exists or created successfully")
@@ -240,7 +242,7 @@ func (s *s3Handler) Initialize(ctx context.Context) error {
 
 		logx.As().Warn().
 			Int("attempt", i).
-			Int("max_attempts", 300).
+			Int("max_attempts", maxAttempts).
 			Str("bucket", s.bucketConfig.Bucket).
 			Str("storage_type", s.storageType).
 			Str("id", s.Info()).
