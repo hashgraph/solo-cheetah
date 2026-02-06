@@ -250,8 +250,16 @@ func (s *s3Handler) Initialize(ctx context.Context, maxAttempts int) error {
 			Msg("Bucket doesn't exist, trying in 1s...")
 
 		core.ApplyDelay(ctx, time.Second)
-		if ctx.Err() != nil {
+
+		select {
+		case <-ctx.Done():
+			logx.As().Trace().
+				Str("storage_type", s.storageType).
+				Str("id", s.Info()).
+				Msg("Initialization stopping due to context cancellation")
 			return ctx.Err()
+		default:
+			// continue
 		}
 	}
 
