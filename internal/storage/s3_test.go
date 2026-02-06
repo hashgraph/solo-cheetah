@@ -4,15 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
 	"github.com/minio/minio-go/v7"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
-	"os"
-	"path/filepath"
-	"testing"
 )
 
 // mockS3Client is a mock implementation of the s3Client interface.
@@ -210,4 +212,169 @@ func TestChecksumRecalculation(t *testing.T) {
 	info, err = h.syncWithBucket(context.Background(), srcFile, objectName)
 	assert.Error(t, err)
 	assert.Nil(t, info)
+}
+
+func TestS3Handler_Initialize(t *testing.T) {
+	tempDir := t.TempDir()
+	bucketName := "test-bucket"
+	bucketConfig := config.BucketConfig{Bucket: bucketName, Region: "us-east-1"}
+
+	t.Run("successful initialization on first attempt", func(t *testing.T) {
+		mockClient := new(mockS3Client)
+		h := &s3Handler{
+			handler: &handler{
+				id:          "s3-handler",
+				storageType: TypeS3,
+				pathPrefix:  bucketConfig.Prefix,
+				rootDir:     tempDir,
+			},
+			client:       mockClient,
+			bucketConfig: bucketConfig,
+			retryConfig:  config.RetryConfig{Limit: 1},
+			bucketExists: make(map[string]bool),
+		}
+
+		mockClient.On("BucketExists", mock.Anything, bucketName).Return(true, nil).Once()
+
+		err := h.Initialize(context.Background(), MaxStorageCreationAttempts)
+		assert.NoError(t, err)
+		assert.True(t, h.bucketExists[bucketName])
+		mockClient.AssertExpectations(t)
+	})
+
+	t.Run("successful initialization after retries", func(t *testing.T) {
+		mockClient := new(mockS3Client)
+		h := &s3Handler{
+			handler: &handler{
+				id:          "s3-handler",
+				storageType: TypeS3,
+				pathPrefix:  bucketConfig.Prefix,
+				rootDir:     tempDir,
+			},
+			client:       mockClient,
+			bucketConfig: bucketConfig,
+			retryConfig:  config.RetryConfig{Limit: 1},
+			bucketExists: make(map[string]bool),
+		}
+
+		// Fail twice, then succeed
+		mockClient.On("BucketExists", mock.Anything, bucketName).Return(false, errors.New("connection error")).Twice()
+		mockClient.On("BucketExists", mock.Anything, bucketName).Return(true, nil).Once()
+
+		err := h.Initialize(context.Background(), MaxStorageCreationAttempts)
+		assert.NoError(t, err)
+		assert.True(t, h.bucketExists[bucketName])
+		mockClient.AssertExpectations(t)
+	})
+
+	t.Run("bucket creation during initialization", func(t *testing.T) {
+		mockClient := new(mockS3Client)
+		h := &s3Handler{
+			handler: &handler{
+				id:          "s3-handler",
+				storageType: TypeS3,
+				pathPrefix:  bucketConfig.Prefix,
+				rootDir:     tempDir,
+			},
+			client:       mockClient,
+			bucketConfig: bucketConfig,
+			retryConfig:  config.RetryConfig{Limit: 1},
+			bucketExists: make(map[string]bool),
+		}
+
+		mockClient.On("BucketExists", mock.Anything, bucketName).Return(false, nil).Once()
+		mockClient.On("MakeBucket", mock.Anything, bucketName, mock.Anything).Return(nil).Once()
+
+		err := h.Initialize(context.Background(), MaxStorageCreationAttempts)
+		assert.NoError(t, err)
+		assert.True(t, h.bucketExists[bucketName])
+		mockClient.AssertExpectations(t)
+	})
+
+	t.Run("initialization fails after max retries", func(t *testing.T) {
+		mockClient := new(mockS3Client)
+		h := &s3Handler{
+			handler: &handler{
+				id:          "s3-handler",
+				storageType: TypeS3,
+				pathPrefix:  bucketConfig.Prefix,
+				rootDir:     tempDir,
+			},
+			client:       mockClient,
+			bucketConfig: bucketConfig,
+			retryConfig:  config.RetryConfig{Limit: 1},
+			bucketExists: make(map[string]bool),
+		}
+
+		// Simulate persistent failure for first few attempts
+		persistentError := errors.New("persistent connection error")
+		for i := 0; i < 5; i++ {
+			mockClient.On("BucketExists", mock.Anything, bucketName).Return(false, persistentError).Once()
+		}
+
+		// Use a short context to avoid waiting for all 300 retries
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		defer cancel()
+
+		err := h.Initialize(ctx, MaxStorageCreationAttempts)
+		assert.Error(t, err)
+		assert.False(t, h.bucketExists[bucketName])
+		// Should return context error (timeout) before reaching max retries
+		assert.Contains(t, err.Error(), "context deadline exceeded")
+	})
+
+	t.Run("initialization cancelled by context", func(t *testing.T) {
+		mockClient := new(mockS3Client)
+		h := &s3Handler{
+			handler: &handler{
+				id:          "s3-handler",
+				storageType: TypeS3,
+				pathPrefix:  bucketConfig.Prefix,
+				rootDir:     tempDir,
+			},
+			client:       mockClient,
+			bucketConfig: bucketConfig,
+			retryConfig:  config.RetryConfig{Limit: 1},
+			bucketExists: make(map[string]bool),
+		}
+
+		// Set up mock to fail once
+		mockClient.On("BucketExists", mock.Anything, bucketName).Return(false, errors.New("connection error")).Maybe()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		// Cancel context immediately after starting
+		cancel()
+
+		err := h.Initialize(ctx, MaxStorageCreationAttempts)
+		assert.Error(t, err)
+		assert.True(t, errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded))
+		assert.False(t, h.bucketExists[bucketName])
+	})
+
+	t.Run("bucket creation fails during initialization", func(t *testing.T) {
+		mockClient := new(mockS3Client)
+		h := &s3Handler{
+			handler: &handler{
+				id:          "s3-handler",
+				storageType: TypeS3,
+				pathPrefix:  bucketConfig.Prefix,
+				rootDir:     tempDir,
+			},
+			client:       mockClient,
+			bucketConfig: bucketConfig,
+			retryConfig:  config.RetryConfig{Limit: 1},
+			bucketExists: make(map[string]bool),
+		}
+
+		mockClient.On("BucketExists", mock.Anything, bucketName).Return(false, nil).Times(3)
+		mockClient.On("MakeBucket", mock.Anything, bucketName, mock.Anything).Return(errors.New("insufficient permissions")).Times(3)
+
+		// Use short timeout to avoid waiting for all retries
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+
+		err := h.Initialize(ctx, MaxStorageCreationAttempts)
+		assert.Error(t, err)
+		assert.False(t, h.bucketExists[bucketName])
+	})
 }

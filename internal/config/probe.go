@@ -49,10 +49,9 @@ func (p *ChangeProbe) ProbeChanges(ctx context.Context, delay time.Duration, ch 
 			if p.HasChanged() {
 				select {
 				case ch <- struct{}{}:
-					logx.As().Debug().Msg("Configuration change detected")
+					logx.As().Debug().Msg("Configuration change detected by probe")
 				default:
-					// Channel full, skip this signal (handler still processing previous change)
-					logx.As().Warn().Msg("Configuration change detected but handler is still processing previous change")
+					logx.As().Warn().Msg("Configuration change notification dropped - change channel buffer full")
 				}
 			}
 		}

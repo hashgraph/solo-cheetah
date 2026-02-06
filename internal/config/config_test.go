@@ -106,3 +106,252 @@ pipelines:
 	_, err = Initialize("/invalid/path")
 	require.Error(t, err)
 }
+
+func TestValidate(t *testing.T) {
+	t.Run("valid config passes validation", func(t *testing.T) {
+		cfg := &Config{
+			Pipelines: []*PipelineConfig{
+				{
+					Name: "test-pipeline",
+					Scanner: &ScannerConfig{
+						Interval:  "5m",
+						BatchSize: 10,
+					},
+					Processor: &ProcessorConfig{
+						MaxProcessors: 5,
+						FlushDelay:    "100ms",
+						BackoffDelay:  "500ms",
+						MarkerCheckConfig: &MarkerCheckConfig{
+							CheckInterval: "200ms",
+							MaxAttempts:   3,
+							MinSize:       100,
+						},
+						Retry: &RetryConfig{
+							Limit: 3,
+						},
+					},
+				},
+			},
+		}
+
+		err := Validate(cfg)
+		require.NoError(t, err)
+	})
+
+	t.Run("invalid scanner interval fails validation", func(t *testing.T) {
+		cfg := &Config{
+			Pipelines: []*PipelineConfig{
+				{
+					Name: "test-pipeline",
+					Scanner: &ScannerConfig{
+						Interval:  "invalid-duration",
+						BatchSize: 10,
+					},
+				},
+			},
+		}
+
+		err := Validate(cfg)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "invalid duration 'invalid-duration'")
+	})
+
+	t.Run("negative batch size fails validation", func(t *testing.T) {
+		cfg := &Config{
+			Pipelines: []*PipelineConfig{
+				{
+					Name: "test-pipeline",
+					Scanner: &ScannerConfig{
+						Interval:  "5m",
+						BatchSize: -1,
+					},
+				},
+			},
+		}
+
+		err := Validate(cfg)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "must be positive, got -1")
+	})
+
+	t.Run("zero batch size fails validation", func(t *testing.T) {
+		cfg := &Config{
+			Pipelines: []*PipelineConfig{
+				{
+					Name: "test-pipeline",
+					Scanner: &ScannerConfig{
+						Interval:  "5m",
+						BatchSize: 0,
+					},
+				},
+			},
+		}
+
+		err := Validate(cfg)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "must be positive, got 0")
+	})
+
+	t.Run("negative max processors fails validation", func(t *testing.T) {
+		cfg := &Config{
+			Pipelines: []*PipelineConfig{
+				{
+					Name: "test-pipeline",
+					Processor: &ProcessorConfig{
+						MaxProcessors: -1,
+					},
+				},
+			},
+		}
+
+		err := Validate(cfg)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "must be positive, got -1")
+	})
+
+	t.Run("invalid flush delay fails validation", func(t *testing.T) {
+		cfg := &Config{
+			Pipelines: []*PipelineConfig{
+				{
+					Name: "test-pipeline",
+					Processor: &ProcessorConfig{
+						MaxProcessors: 1,
+						FlushDelay:    "not-a-duration",
+					},
+				},
+			},
+		}
+
+		err := Validate(cfg)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "invalid duration 'not-a-duration'")
+	})
+
+	t.Run("invalid backoff delay fails validation", func(t *testing.T) {
+		cfg := &Config{
+			Pipelines: []*PipelineConfig{
+				{
+					Name: "test-pipeline",
+					Processor: &ProcessorConfig{
+						MaxProcessors: 1,
+						BackoffDelay:  "invalid",
+					},
+				},
+			},
+		}
+
+		err := Validate(cfg)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "invalid duration 'invalid'")
+	})
+
+	t.Run("invalid marker check interval fails validation", func(t *testing.T) {
+		cfg := &Config{
+			Pipelines: []*PipelineConfig{
+				{
+					Name: "test-pipeline",
+					Processor: &ProcessorConfig{
+						MaxProcessors: 1,
+						MarkerCheckConfig: &MarkerCheckConfig{
+							CheckInterval: "bad-duration",
+							MaxAttempts:   3,
+							MinSize:       0,
+						},
+					},
+				},
+			},
+		}
+
+		err := Validate(cfg)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "invalid duration 'bad-duration'")
+	})
+
+	t.Run("negative marker check max attempts fails validation", func(t *testing.T) {
+		cfg := &Config{
+			Pipelines: []*PipelineConfig{
+				{
+					Name: "test-pipeline",
+					Processor: &ProcessorConfig{
+						MaxProcessors: 1,
+						MarkerCheckConfig: &MarkerCheckConfig{
+							CheckInterval: "100ms",
+							MaxAttempts:   -1,
+							MinSize:       0,
+						},
+					},
+				},
+			},
+		}
+
+		err := Validate(cfg)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "must be positive, got -1")
+	})
+
+	t.Run("negative marker check min size fails validation", func(t *testing.T) {
+		cfg := &Config{
+			Pipelines: []*PipelineConfig{
+				{
+					Name: "test-pipeline",
+					Processor: &ProcessorConfig{
+						MaxProcessors: 1,
+						MarkerCheckConfig: &MarkerCheckConfig{
+							CheckInterval: "100ms",
+							MaxAttempts:   3,
+							MinSize:       -1,
+						},
+					},
+				},
+			},
+		}
+
+		err := Validate(cfg)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "must be non-negative, got -1")
+	})
+
+	t.Run("negative retry limit fails validation", func(t *testing.T) {
+		cfg := &Config{
+			Pipelines: []*PipelineConfig{
+				{
+					Name: "test-pipeline",
+					Processor: &ProcessorConfig{
+						MaxProcessors: 1,
+						Retry: &RetryConfig{
+							Limit: -1,
+						},
+					},
+				},
+			},
+		}
+
+		err := Validate(cfg)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "must be non-negative, got -1")
+	})
+
+	t.Run("empty config passes validation", func(t *testing.T) {
+		cfg := &Config{
+			Pipelines: []*PipelineConfig{},
+		}
+
+		err := Validate(cfg)
+		require.NoError(t, err)
+	})
+
+	t.Run("nil scanner and processor pass validation", func(t *testing.T) {
+		cfg := &Config{
+			Pipelines: []*PipelineConfig{
+				{
+					Name:      "test-pipeline",
+					Scanner:   nil,
+					Processor: nil,
+				},
+			},
+		}
+
+		err := Validate(cfg)
+		require.NoError(t, err)
+	})
+}

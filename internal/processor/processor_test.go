@@ -3,6 +3,11 @@ package processor
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.hedera.com/solo-cheetah/internal/config"
@@ -10,16 +15,16 @@ import (
 	"golang.hedera.com/solo-cheetah/internal/matcher"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
-	"os"
-	"path/filepath"
-	"testing"
-	"time"
 )
 
 type mockStorage struct {
 	id          string
 	storageType string
 	putFunc     func(ctx context.Context, item core.ScannerResult, candidates []string, stored chan<- core.StorageResult)
+}
+
+func (m *mockStorage) Initialize(ctx context.Context, maxAttempts int) error {
+	return nil
 }
 
 func (m *mockStorage) Info() string {

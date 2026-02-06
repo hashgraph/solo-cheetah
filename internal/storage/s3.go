@@ -14,6 +14,8 @@ import (
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 )
 
+const MaxStorageCreationAttempts = 300
+
 type s3Handler struct {
 	*handler
 	client       s3Client
@@ -220,6 +222,59 @@ func (s *s3Handler) syncWithBucket(ctx context.Context, src, objectName string) 
 	}, nil
 }
 
+// Initialize ensures that the S3 bucket exists before any file uploads.
+// It should be called before starting to process any marker files to ensure that the bucket is ready for uploads.
+// It implements a retry mechanism to handle cases where the S3 service may not be immediately available (e.g., in a Kubernetes cluster).
+func (s *s3Handler) Initialize(ctx context.Context, maxAttempts int) error {
+	var err error
+	for i := 0; i < maxAttempts; i++ {
+		err = s.ensureBucketExists(ctx)
+		if err == nil {
+			logx.As().Info().
+				Str("storage_type", s.storageType).
+				Int("attempt", i).
+				Int("max_attempts", maxAttempts).
+				Str("bucket", s.bucketConfig.Bucket).
+				Str("id", s.Info()).
+				Msg("Bucket exists or created successfully")
+			break
+		}
+
+		logx.As().Warn().
+			Int("attempt", i).
+			Int("max_attempts", maxAttempts).
+			Str("bucket", s.bucketConfig.Bucket).
+			Str("storage_type", s.storageType).
+			Str("id", s.Info()).
+			Err(err).
+			Msg("Bucket doesn't exist, trying in 1s...")
+
+		core.ApplyDelay(ctx, time.Second)
+
+		select {
+		case <-ctx.Done():
+			logx.As().Trace().
+				Str("storage_type", s.storageType).
+				Str("id", s.Info()).
+				Msg("Initialization stopping due to context cancellation")
+			return ctx.Err()
+		default:
+			// continue
+		}
+	}
+
+	if err != nil {
+		return err
+	}
+
+	logx.As().Trace().
+		Str("id", s.Info()).
+		Str("storage_type", s.storageType).
+		Msg("S3 storage handler initialized successfully")
+
+	return nil
+}
+
 // newS3Handler initializes a new S3 handler with the provided configuration and retry settings.
 func newS3Handler(id string, storageType string, bucketConfig config.BucketConfig, retryConfig config.RetryConfig, rootDir string) (*s3Handler, error) {
 	if err := config.ValidateBucketConfig(bucketConfig); err != nil {
@@ -262,45 +317,6 @@ func newS3Handler(id string, storageType string, bucketConfig config.BucketConfi
 	}
 
 	s3.handler.syncFile = s3.syncWithBucket
-
-	// create bucket so that multiple goroutines do not compete to create the same bucket
-	// try up to 5 minutes rather than failing immediately, as S3 api (minio) may take some time to be ready in a k8s cluster
-	err = nil
-	ctx := context.Background()
-	for i := 0; i < 300; i++ {
-		err = s3.ensureBucketExists(ctx)
-		if err == nil {
-			logx.As().Info().
-				Str("storage_type", storageType).
-				Int("attempt", i).
-				Int("max_attempts", 300).
-				Str("bucket", bucketConfig.Bucket).
-				Str("storage_type", storageType).
-				Str("id", s3.Info()).
-				Msg("Bucket exists or created successfully")
-			break
-		}
-
-		logx.As().Warn().
-			Int("attempt", i).
-			Int("max_attempts", 300).
-			Str("bucket", bucketConfig.Bucket).
-			Str("storage_type", storageType).
-			Str("id", s3.Info()).
-			Err(err).
-			Msg("Bucket doesn't exist, trying in 1s...")
-
-		core.ApplyDelay(ctx, time.Second)
-	}
-
-	if err != nil {
-		return nil, err
-	}
-
-	logx.As().Trace().
-		Str("id", s3.Info()).
-		Str("storage_type", TypeLocalDir).
-		Msg("S3 storage handler created successfully")
 
 	return s3, nil
 }
