@@ -357,6 +357,8 @@ func (uc *uploadController) startPipelinesWithHotReload(ctx context.Context, sta
 			logging = newCfg.Log
 			uc.cfgMux.Unlock()
 
+			logger.Info().Any("config", newCfg).Msg("Reloaded configuration change, attempting to restart pipelines with new config")
+
 			// reinitialize logger
 			if logging != nil {
 				err = logx.Initialize(*logging)
@@ -364,6 +366,7 @@ func (uc *uploadController) startPipelinesWithHotReload(ctx context.Context, sta
 					logger.Error().Err(err).Msg("Failed to re-initialize logger after config reload; continuing with existing logger configuration")
 				} else {
 					logger = logx.As()
+					logger.Info().Msg("Logger re-initialized with new configuration")
 				}
 			}
 
@@ -373,9 +376,10 @@ func (uc *uploadController) startPipelinesWithHotReload(ctx context.Context, sta
 				if err != nil {
 					logger.Error().Err(err).Msg("Failed to start profiler after config reload; profiling will be disabled until next successful reload")
 				}
+				logx.As().Info().Msg("Profiler restarted with new configuration")
+			} else {
+				logx.As().Info().Msg("Profiling disabled in new configuration, profiler stopped")
 			}
-
-			logger.Info().Any("config", newCfg).Msg("Reloaded configuration change, attempting to restart pipelines with new config")
 
 			// restart all pipelines with new configuration
 			ctxPipeline, cancelPipelineCtx = context.WithCancel(ctx)
