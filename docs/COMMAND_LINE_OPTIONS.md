@@ -164,50 +164,77 @@ cheetah upload --config dev.yaml --config-check-interval 10s
 
 ## Environment Variables
 
-Environment variables can be used to override configuration values. There are two types:
+Solo Cheetah supports two types of environment variable overrides:
 
-### 1. Top-Level Configuration (with CHEETAH_ prefix)
+### 1. General Configuration (CHEETAH_ prefix)
 
 Viper automatically maps environment variables with `CHEETAH_` prefix to configuration keys:
 
 ```bash
 export CHEETAH_LOG_LEVEL=debug      # Maps to log.level
 export CHEETAH_LOG_DIRECTORY=/logs  # Maps to log.directory
+export CHEETAH_LOG_FILENAME=app.log # Maps to log.filename
 ```
 
-**Pattern:** `CHEETAH_<CONFIG_KEY>` where dots (`.`) in config keys are replaced with underscores (`_`).
+**Pattern:** `CHEETAH_<CONFIG_PATH>` where dots (`.`) in config paths are replaced with underscores (`_`).
 
-### 2. Pipeline Storage Configuration
+### 2. Storage Configuration Overrides
 
-These variables override storage configuration in the YAML file:
+These specific variables override storage configuration for all pipelines:
 
-#### S3 Configuration
+#### Direct Boolean Controls
 ```bash
-export S3_ENABLED=true
-export S3_USE_SSL=true
-export S3_BUCKET=my-bucket
+export S3_ENABLED=true        # Enable/disable S3 storage
+export S3_USE_SSL=false       # Enable/disable SSL for S3
+export GCS_ENABLED=true       # Enable/disable GCS storage  
+export GCS_USE_SSL=true       # Enable/disable SSL for GCS
+```
+
+#### Configuration Value Replacement
+Any string value in storage configuration can be replaced by setting an environment variable with that exact name:
+
+```bash
+# S3/MinIO Configuration
+export S3_BUCKET=my-s3-bucket
 export S3_REGION=us-east-1
 export S3_PREFIX=uploads/
-export S3_ENDPOINT=s3.amazonaws.com
+export S3_ENDPOINT=s3.amazonaws.com  # or localhost:9000 for MinIO
 export S3_ACCESS_KEY=your_access_key
 export S3_SECRET_KEY=your_secret_key
-```
 
-#### GCS Configuration (S3-compatible)
-```bash
-export GCS_ENABLED=true
-export GCS_USE_SSL=true
-export GCS_BUCKET=my-bucket
+# GCS Configuration (S3-compatible)
+export GCS_BUCKET=my-gcs-bucket
 export GCS_REGION=us-central1
 export GCS_PREFIX=uploads/
 export GCS_ENDPOINT=storage.googleapis.com
-export GCS_ACCESS_KEY=your_access_key
-export GCS_SECRET_KEY=your_secret_key
+export GCS_ACCESS_KEY=your_gcs_access_key
+export GCS_SECRET_KEY=your_gcs_secret_key
 ```
 
-### How Environment Variables Work
+### How Environment Variable Replacement Works
 
-Environment variables are referenced in the configuration file and resolved at runtime:
+In your configuration file, use the environment variable name as the value:
+
+```yaml
+pipelines:
+  - name: my-pipeline
+    processor:
+      storage:
+        s3:
+          enabled: true
+          bucket: S3_BUCKET          # Will be replaced with $S3_BUCKET value
+          accessKey: S3_ACCESS_KEY   # Will be replaced with $S3_ACCESS_KEY value
+          secretKey: S3_SECRET_KEY   # Will be replaced with $S3_SECRET_KEY value
+          endpoint: S3_ENDPOINT      # Will be replaced with $S3_ENDPOINT value
+```
+
+**At runtime:**
+1. Configuration is loaded from YAML file
+2. Boolean variables (`S3_ENABLED`, etc.) directly override config values
+3. String values matching environment variable names are replaced
+4. Endpoint URLs are automatically processed for SSL settings
+
+**Note:** This system allows the same configuration file to work across different environments (dev/staging/prod) by only changing environment variables.
 
 **Example config.yaml:**
 ```yaml

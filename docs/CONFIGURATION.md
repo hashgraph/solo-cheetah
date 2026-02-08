@@ -310,18 +310,76 @@ pipelines:
 
 ## Environment Variables
 
-```bash
-# S3 Storage
-export S3_ACCESS_KEY=your_key
-export S3_SECRET_KEY=your_secret
-export S3_ENDPOINT=s3.amazonaws.com  # Optional
+Solo Cheetah supports environment variable overrides for storage configuration. The system works in two ways:
 
-# Google Cloud Storage
-export GOOGLE_APPLICATION_CREDENTIALS=/path/to/service-account.json
+### 1. Direct Environment Variable Names
+
+Set these specific environment variables to override storage settings for all pipelines:
+
+```bash
+# S3/MinIO Storage Control
+export S3_ENABLED=true        # Enable/disable S3 storage
+export S3_USE_SSL=false       # Enable/disable SSL for S3
+
+# Google Cloud Storage Control  
+export GCS_ENABLED=true       # Enable/disable GCS storage
+export GCS_USE_SSL=true       # Enable/disable SSL for GCS
+```
+
+### 2. Configuration Value as Environment Variable Name
+
+Any string value in storage configuration can be replaced by setting an environment variable with that exact name:
+
+**In your configuration:**
+```yaml
+storage:
+  s3:
+    bucket: MY_S3_BUCKET          # Will use env var MY_S3_BUCKET if set
+    accessKey: S3_ACCESS_KEY      # Will use env var S3_ACCESS_KEY if set  
+    secretKey: S3_SECRET_KEY      # Will use env var S3_SECRET_KEY if set
+    endpoint: S3_ENDPOINT         # Will use env var S3_ENDPOINT if set
+    region: S3_REGION             # Will use env var S3_REGION if set
+    prefix: S3_PREFIX             # Will use env var S3_PREFIX if set
+  gcs:
+    bucket: GCS_BUCKET            # Will use env var GCS_BUCKET if set
+    accessKey: GCS_ACCESS_KEY     # Will use env var GCS_ACCESS_KEY if set
+    secretKey: GCS_SECRET_KEY     # Will use env var GCS_SECRET_KEY if set
+```
+
+**Set the environment variables:**
+```bash
+# S3/MinIO Credentials and Settings
+export S3_ACCESS_KEY=your_actual_access_key
+export S3_SECRET_KEY=your_actual_secret_key  
+export S3_ENDPOINT=s3.amazonaws.com
+export S3_REGION=us-west-2
+export S3_BUCKET=my-backup-bucket
+export S3_PREFIX=data/backups
+
+# Google Cloud Storage Credentials  
+export GCS_ACCESS_KEY=your_gcs_access_key
+export GCS_SECRET_KEY=your_gcs_secret_key
+export GCS_BUCKET=my-gcs-bucket
 
 # Application settings
 export CONFIG_PATH=/etc/cheetah/config.yaml
 ```
+
+### Environment Variable Processing
+
+1. **Boolean variables** (`S3_ENABLED`, `S3_USE_SSL`, `GCS_ENABLED`, `GCS_USE_SSL`) directly override config values
+2. **String variables** replace any config value that matches the environment variable name
+3. **Endpoint URLs** are automatically processed:
+   - `https://` prefix sets `useSsl: true` and removes the protocol
+   - `http://` prefix sets `useSsl: false` and removes the protocol
+4. **All pipelines** are affected by environment variable overrides
+
+### Benefits
+
+- **Security**: Keep credentials out of configuration files
+- **Environment-specific configs**: Same config file works across dev/staging/prod
+- **Container deployment**: Easy configuration via Docker/Kubernetes environment variables
+- **CI/CD integration**: Override settings without modifying files
 
 ## Configuration Hot Reload
 
