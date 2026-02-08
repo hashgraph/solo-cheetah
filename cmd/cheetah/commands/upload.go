@@ -97,7 +97,9 @@ var uploadCmd = &cobra.Command{
 		}
 
 		// Initialize logging with configuration
-		err = logx.Initialize(cfg.Log)
+		if cfg.Log != nil {
+			err = logx.Initialize(*cfg.Log)
+		}
 		if err != nil {
 			return err
 		}
@@ -143,13 +145,12 @@ func newUploadController(cfg *config.Config) *uploadController {
 }
 
 // run is the main entry point for the upload controller.
-// It initializes the configuration, starts profiling, and launches upload pipelines.
+// It handles the complete lifecycle: initialization, pipeline management, and graceful shutdown.
 //
 // The method handles:
-//   - Configuration initialization from the --config flag
-//   - Starting profiling if enabled
 //   - Parsing and validating the --config-check-interval flag
-//   - Starting upload pipelines with hot reload capability
+//   - Starting configuration probe for hot reload capability
+//   - Starting upload pipelines with configuration monitoring
 //   - Listening for OS signals (SIGINT/SIGTERM) for graceful shutdown
 //   - Context cancellation for coordinated shutdown
 //
@@ -160,18 +161,15 @@ func newUploadController(cfg *config.Config) *uploadController {
 //   - error: any error encountered during initialization or shutdown
 //
 // Flow:
-//  1. Initialize configuration from file
-//  2. Start profiling (if enabled in config)
-//  3. Parse config-check-interval flag
-//  4. Start upload controller with config probe
-//  5. Wait for:
-//     - OS signal (SIGINT/SIGTERM)
-//     - Context cancellation (usually for tests)
-//  6. Gracefully shutdown all components
+//  1. Parse and validate config-check-interval flag
+//  2. Start config probe to monitor configuration changes
+//  3. Start pipeline manager with hot reload capability
+//  4. Wait for OS signal (SIGINT/SIGTERM) or context cancellation
+//  5. Gracefully shutdown all components
 func (uc *uploadController) run(ctx context.Context) error {
 	defer func() {
 		if r := recover(); r != nil {
-			logx.As().Error().Interface("panic", r).Msg("Recovered from panic in runUpload")
+			logx.As().Error().Interface("panic", r).Msg("Recovered from panic in upload controller")
 		}
 	}()
 
@@ -183,15 +181,6 @@ func (uc *uploadController) run(ctx context.Context) error {
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(sigCh) // Stop signal notification on exit
 
-	// Start profiling with controller's config
-	// this config access is safe because it occurs before config hot reload is initialized.
-	if uc.cfg.Profiling != nil {
-		err := sniff.Start(ctx, *uc.cfg.Profiling)
-		if err != nil {
-			return err
-		}
-	}
-
 	// Parse config check interval from flag
 	configCheckInterval, err := time.ParseDuration(flagConfigCheckInterval)
 	if err != nil {
@@ -202,7 +191,21 @@ func (uc *uploadController) run(ctx context.Context) error {
 		return fmt.Errorf("config-check-interval must be positive, got: %v", configCheckInterval)
 	}
 
-	statusCh := uc.startUpload(ctx, configCheckInterval)
+	// Initialize pipeline management system with hot reload capability
+	// buffered so status sends from inner goroutines do not block
+	statusCh := make(chan UploaderStatus, 50)
+
+	// Create config probe to watch for configuration changes
+	uc.cfgMux.RLock()
+	probe := config.NewChangeProbe(uc.cfg)
+	uc.cfgMux.RUnlock()
+
+	// start config probe to watch for configuration changes
+	configChangedCh := make(chan struct{}, 1)
+	go probe.ProbeChanges(ctx, configCheckInterval, configChangedCh)
+
+	// start pipeline manager to handle config changes and pipeline lifecycle
+	go uc.startPipelinesWithHotReload(ctx, statusCh, configChangedCh)
 
 	logx.As().Info().Msg("Upload controller is running. Press Ctrl+C to stop.")
 
@@ -223,45 +226,7 @@ func (uc *uploadController) run(ctx context.Context) error {
 	return nil
 }
 
-// startUpload initializes and starts the upload pipeline management system.
-// It launches two concurrent goroutines:
-//  1. Config probe: monitors configuration file for changes
-//  2. Pipeline manager: starts pipelines and watches for config changes
-//
-// The method enables hot reload functionality by watching the configuration file
-// and automatically restarting pipelines when changes are detected.
-//
-// Parameters:
-//   - ctx: Context for cancellation and timeout control
-//   - probeInterval: How often to check for configuration changes (e.g., 30s)
-//
-// Returns:
-//   - chan UploaderStatus: A channel that is closed when the upload controller has fully stopped.
-//     Callers should wait on this channel to ensure graceful shutdown.
-//
-// Example:
-//
-//		uploaderStatus := uc.startUpload(ctx, 30*time.Second)
-//		// Also Drain until the channel is closed to ensure full shutdown
-//	 	// See: drainChannel function for example of how to consume the status channel without blocking
-func (uc *uploadController) startUpload(ctx context.Context, probeInterval time.Duration) chan UploaderStatus {
-	// buffered so status sends from inner goroutines do not block
-	statusCh := make(chan UploaderStatus, 50)
-
-	// Create config probe to watch for configuration changes
-	probe := config.NewChangeProbe(uc.cfg)
-
-	// start config probe to watch for configuration changes
-	ch := make(chan struct{}, 1)
-	go probe.ProbeChanges(ctx, probeInterval, ch)
-
-	// start upload controller to manage pipelines
-	go uc.startPipelinesAndWatch(ctx, statusCh, ch)
-
-	return statusCh
-}
-
-// startPipelinesAndWatch manages the complete lifecycle of all configured pipelines
+// startPipelinesWithHotReload manages the complete lifecycle of all configured pipelines
 // and implements the hot reload functionality.
 //
 // This method:
@@ -295,7 +260,7 @@ func (uc *uploadController) startUpload(ctx context.Context, probeInterval time.
 // Context Cancellation:
 //   - If ctx is cancelled: stops monitoring, triggers cleanup via defer
 //   - If configChanged is closed: probe stopped, triggers cleanup via defer
-func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, statusCh chan UploaderStatus, configChanged chan struct{}) {
+func (uc *uploadController) startPipelinesWithHotReload(ctx context.Context, statusCh chan UploaderStatus, configChanged chan struct{}) {
 	var ctxPipeline context.Context
 	var cancelPipelineCtx context.CancelFunc
 	var pipelinesDone chan struct{} // closed when all pipelines have stopped
@@ -321,11 +286,21 @@ func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, statusCh
 		close(statusCh)
 	}()
 
-	// start all pipelines
 	uc.cfgMux.RLock()
 	pipelines := uc.cfg.Pipelines
+	profiling := uc.cfg.Profiling
+	logging := uc.cfg.Log
 	uc.cfgMux.RUnlock()
 
+	// Start profiling with controller's config
+	if profiling != nil {
+		err := sniff.Start(ctx, *profiling)
+		if err != nil {
+			logx.As().Error().Err(err).Msg("Failed to start profiler; profiling will be disabled")
+		}
+	}
+
+	// start all pipelines
 	ctxPipeline, cancelPipelineCtx = context.WithCancel(ctx)
 	pipelinesDone, pipelineStarted = uc.startPipelines(ctxPipeline, cancelPipelineCtx, pipelines)
 	if pipelineStarted {
@@ -353,11 +328,18 @@ func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, statusCh
 			logger.Info().Msg("Configuration change detected, applying changes...")
 
 			// Try to parse and reload configuration
-			newCfg, err := config.Initialize(uc.cfg.Path)
+			uc.cfgMux.RLock()
+			configPath := uc.cfg.Path
+			uc.cfgMux.RUnlock()
+
+			newCfg, err := config.Initialize(configPath)
 			if err != nil {
 				logx.As().Error().Err(err).Msg("Failed to initialize config, continuing with existing config")
 				continue
 			}
+
+			// stop profiling if enabled (cleanup resources, flush profiles)
+			sniff.Stop()
 
 			if cancelPipelineCtx != nil {
 				cancelPipelineCtx() // stop all pipelines
@@ -370,18 +352,30 @@ func (uc *uploadController) startPipelinesAndWatch(ctx context.Context, statusCh
 			// Update controller's config with mutex protection
 			uc.cfgMux.Lock()
 			uc.cfg = newCfg
-			pipelines = uc.cfg.Pipelines
+			pipelines = newCfg.Pipelines
+			profiling = newCfg.Profiling
+			logging = newCfg.Log
 			uc.cfgMux.Unlock()
 
 			// reinitialize logger
-			err = logx.Initialize(uc.cfg.Log)
-			if err != nil {
-				logger.Error().Err(err).Msg("Failed to re-initialize logger after config reload; continuing with existing logger configuration")
-			} else {
-				logger = logx.As()
+			if logging != nil {
+				err = logx.Initialize(*logging)
+				if err != nil {
+					logger.Error().Err(err).Msg("Failed to re-initialize logger after config reload; continuing with existing logger configuration")
+				} else {
+					logger = logx.As()
+				}
 			}
 
-			logger.Info().Any("config", uc.cfg).Msg("Reloaded configuration change, attempting to restart pipelines with new config")
+			// restart profiling with new configuration if enabled
+			if profiling != nil {
+				err = sniff.Start(ctx, *profiling)
+				if err != nil {
+					logger.Error().Err(err).Msg("Failed to start profiler after config reload; profiling will be disabled until next successful reload")
+				}
+			}
+
+			logger.Info().Any("config", newCfg).Msg("Reloaded configuration change, attempting to restart pipelines with new config")
 
 			// restart all pipelines with new configuration
 			ctxPipeline, cancelPipelineCtx = context.WithCancel(ctx)

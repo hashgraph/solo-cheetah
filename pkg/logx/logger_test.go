@@ -12,7 +12,7 @@ func TestInitialize_FileLogging(t *testing.T) {
 	tempDir := t.TempDir()
 	logFile := "test.log"
 
-	err := Initialize(&LoggingConfig{
+	err := Initialize(LoggingConfig{
 		Level:       "info",
 		FileLogging: true,
 		Directory:   tempDir,
@@ -35,7 +35,7 @@ func TestInitialize_FileLogging(t *testing.T) {
 }
 
 func TestInitialize_InvalidLogLevel(t *testing.T) {
-	err := Initialize(&LoggingConfig{
+	err := Initialize(LoggingConfig{
 		Level:          "invalid",
 		ConsoleLogging: true,
 	})
@@ -74,7 +74,7 @@ func TestAs_ReturnsPointerToCopy(t *testing.T) {
 // BenchmarkAs measures the performance of As() returning a pointer to a copy
 func BenchmarkAs(b *testing.B) {
 	// Initialize logger once
-	err := Initialize(&LoggingConfig{
+	err := Initialize(LoggingConfig{
 		Level:          "info",
 		ConsoleLogging: false, // Disable output for clean benchmark
 	})
@@ -91,7 +91,7 @@ func BenchmarkAs(b *testing.B) {
 // BenchmarkAs_WithLogging measures the overhead including actual log call
 func BenchmarkAs_WithLogging(b *testing.B) {
 	// Initialize logger once
-	err := Initialize(&LoggingConfig{
+	err := Initialize(LoggingConfig{
 		Level:          "info",
 		ConsoleLogging: false, // Disable output for clean benchmark
 	})
@@ -108,7 +108,7 @@ func BenchmarkAs_WithLogging(b *testing.B) {
 // BenchmarkAs_Concurrent measures performance under concurrent access
 func BenchmarkAs_Concurrent(b *testing.B) {
 	// Initialize logger once
-	err := Initialize(&LoggingConfig{
+	err := Initialize(LoggingConfig{
 		Level:          "info",
 		ConsoleLogging: false,
 	})
@@ -127,7 +127,7 @@ func BenchmarkAs_Concurrent(b *testing.B) {
 // TestAs_ThreadSafety verifies that concurrent calls to As() are safe
 func TestAs_ThreadSafety(t *testing.T) {
 	// Initialize logger
-	err := Initialize(&LoggingConfig{
+	err := Initialize(LoggingConfig{
 		Level:          "info",
 		ConsoleLogging: false,
 	})

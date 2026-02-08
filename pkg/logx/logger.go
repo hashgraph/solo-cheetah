@@ -48,10 +48,10 @@ func init() {
 
 // Initialize configures the logger with custom settings.
 // Can be called to reconfigure the logger (e.g., in tests).
-func Initialize(cfg *LoggingConfig) error {
+func Initialize(cfg LoggingConfig) error {
 	loggerMux.Lock()
 	defer loggerMux.Unlock()
-	return initializeLogger(cfg)
+	return initializeLogger(&cfg)
 }
 
 // initializeLogger is the internal initialization function
