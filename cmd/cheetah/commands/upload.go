@@ -293,11 +293,15 @@ func (uc *uploadController) startPipelinesWithHotReload(ctx context.Context, sta
 	uc.cfgMux.RUnlock()
 
 	// Start profiling with controller's config
-	if profiling != nil {
+	if profiling != nil && profiling.Enabled {
 		err := sniff.Start(ctx, *profiling)
 		if err != nil {
 			logx.As().Error().Err(err).Msg("Failed to start profiler; profiling will be disabled")
+		} else {
+			logx.As().Info().Msg("Profiler started successfully")
 		}
+	} else {
+		logx.As().Debug().Msg("Profiling is disabled")
 	}
 
 	// start all pipelines
@@ -339,7 +343,11 @@ func (uc *uploadController) startPipelinesWithHotReload(ctx context.Context, sta
 			}
 
 			// stop profiling if enabled (cleanup resources, flush profiles)
+			logger.Info().Msg("Stopping profiling before config reload...")
 			sniff.Stop()
+
+			// Give sniff.Stop() time to complete cleanup, including pprof server shutdown
+			time.Sleep(300 * time.Millisecond)
 
 			if cancelPipelineCtx != nil {
 				cancelPipelineCtx() // stop all pipelines
@@ -371,14 +379,38 @@ func (uc *uploadController) startPipelinesWithHotReload(ctx context.Context, sta
 			}
 
 			// restart profiling with new configuration if enabled
-			if profiling != nil {
-				err = sniff.Start(ctx, *profiling)
-				if err != nil {
-					logger.Error().Err(err).Msg("Failed to start profiler after config reload; profiling will be disabled until next successful reload")
+			if profiling != nil && profiling.Enabled {
+				logger.Info().Msg("Restarting profiling with new configuration...")
+
+				// Retry profiling start with backoff in case of "already running" errors
+				maxRetries := 3
+				retryDelay := 200 * time.Millisecond
+				var err error
+
+				for attempt := 1; attempt <= maxRetries; attempt++ {
+					err = sniff.Start(ctx, *profiling)
+					if err == nil {
+						logger.Info().Msg("Profiler restarted successfully with new configuration")
+						break
+					}
+
+					logger.Warn().
+						Err(err).
+						Int("attempt", attempt).
+						Int("maxRetries", maxRetries).
+						Msg("Failed to start profiler, retrying...")
+
+					if attempt < maxRetries {
+						time.Sleep(retryDelay)
+						retryDelay *= 2 // Exponential backoff
+					}
 				}
-				logx.As().Info().Msg("Profiler restarted with new configuration")
+
+				if err != nil {
+					logger.Error().Err(err).Msg("Failed to start profiler after all retry attempts; profiling will be disabled until next successful reload")
+				}
 			} else {
-				logx.As().Info().Msg("Profiling disabled in new configuration, profiler stopped")
+				logger.Info().Msg("Profiling disabled in new configuration, profiler stopped")
 			}
 
 			// restart all pipelines with new configuration

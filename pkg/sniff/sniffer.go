@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"golang.hedera.com/solo-cheetah/pkg/fsx"
-	"golang.hedera.com/solo-cheetah/pkg/logx"
 	"net/http"
 	_ "net/http/pprof"
 	"os"
@@ -14,11 +12,13 @@ import (
 	"runtime"
 	"sync"
 	"time"
+
+	"golang.hedera.com/solo-cheetah/pkg/fsx"
+	"golang.hedera.com/solo-cheetah/pkg/logx"
 )
 
 var (
-	sniffer     *Sniffer
-	snifferOnce sync.Once
+	sniffer *Sniffer
 )
 
 type Sniffer struct {
@@ -28,6 +28,7 @@ type Sniffer struct {
 	ctx              context.Context
 	cancel           context.CancelFunc
 	mu               sync.Mutex
+	pprofServer      *http.Server // Add reference for proper shutdown
 }
 
 func New(opts ProfilingConfig) *Sniffer {
@@ -41,10 +42,12 @@ func New(opts ProfilingConfig) *Sniffer {
 func Start(ctx context.Context, opts ProfilingConfig) error {
 	var startErr error
 
-	snifferOnce.Do(func() {
-		sniffer = New(opts)
-		startErr = sniffer.Start(ctx)
-	})
+	if sniffer != nil {
+		return fmt.Errorf("global sniffer is already running")
+	}
+
+	sniffer = New(opts)
+	startErr = sniffer.Start(ctx)
 
 	return startErr
 }
@@ -99,15 +102,42 @@ func (s *Sniffer) Start(ctx context.Context) error {
 	}
 
 	if s.opts.EnablePprofServer && s.opts.PprofPort > 0 {
-		// Start pprof server if enabled
+		// Start pprof server with proper shutdown management
+		pprofAddr := fmt.Sprintf("%s:%d", s.opts.ServerHost, s.opts.PprofPort)
+
+		s.mu.Lock()
+		s.pprofServer = &http.Server{
+			Addr: pprofAddr,
+			// Use default pprof handlers
+			Handler: nil,
+		}
+		server := s.pprofServer // Get reference while holding lock
+		s.mu.Unlock()
+
 		go func() {
-			pprofAddr := fmt.Sprintf("%s:%d", s.opts.ServerHost, s.opts.PprofPort)
 			logx.As().Info().Msg(fmt.Sprintf("Starting pprof server on %s", pprofAddr))
-			if err := http.ListenAndServe(pprofAddr, nil); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				logx.As().Error().Err(err).Msg("pprof server failed")
 			}
 		}()
 
+		// Shutdown pprof server when context is canceled
+		go func() {
+			<-s.ctx.Done()
+			logx.As().Info().Msg("Shutting down pprof server...")
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			if err := server.Shutdown(shutdownCtx); err != nil {
+				logx.As().Error().Err(err).Msg("Failed to shut down pprof server gracefully")
+				// Force close if graceful shutdown fails
+				if closeErr := server.Close(); closeErr != nil {
+					logx.As().Error().Err(closeErr).Msg("Failed to force close pprof server")
+				}
+			} else {
+				logx.As().Info().Msg("Pprof server shut down successfully")
+			}
+		}()
 	}
 
 	go func() {
@@ -123,6 +153,19 @@ func (s *Sniffer) Stop() {
 	if s.cancel != nil {
 		s.cancel()
 	}
+
+	// Protect pprofServer access to prevent races during shutdown
+	s.mu.Lock()
+	if s.pprofServer != nil {
+		// Give the server a moment to shutdown gracefully via the context cancellation
+		// The shutdown goroutine should handle this, but we'll add a small wait
+		// to ensure cleanup completes before this method returns
+		s.mu.Unlock()
+		time.Sleep(100 * time.Millisecond)
+		s.mu.Lock()
+		s.pprofServer = nil
+	}
+	s.mu.Unlock()
 }
 
 // startSnapshotServer starts an HTTP server to serve the last captured profiling data.
@@ -135,12 +178,16 @@ func (s *Sniffer) startSnapshotServer() error {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/last-snapshot", func(w http.ResponseWriter, r *http.Request) {
-		if s.lastSnapshot == nil {
+		s.mu.Lock()
+		snapshot := s.lastSnapshot
+		s.mu.Unlock()
+
+		if snapshot == nil {
 			http.Error(w, "Stats not available", http.StatusNoContent)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(s.lastSnapshot); err != nil {
+		if err := json.NewEncoder(w).Encode(snapshot); err != nil {
 			http.Error(w, "Failed to encode profiling data", http.StatusInternalServerError)
 		}
 	})
