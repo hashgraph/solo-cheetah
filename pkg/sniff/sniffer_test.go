@@ -1,137 +1,515 @@
 package sniff
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/mock"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"golang.hedera.com/solo-cheetah/pkg/logx"
 )
 
-// Mock dependencies
-type MockLogger struct {
-	mock.Mock
+func TestMain(m *testing.M) {
+	// Initialize logger once for all tests
+	err := logx.Initialize(logx.LoggingConfig{
+		Level:          "error", // Reduce log noise in tests
+		ConsoleLogging: false,   // Silent in tests
+	})
+	if err != nil {
+		panic(err)
+	}
+
+	// Run all tests
+	code := m.Run()
+	os.Exit(code)
 }
 
-func (m *MockLogger) Info() *MockLogger {
-	return m
-}
-
-func (m *MockLogger) Trace() *MockLogger {
-	return m
-}
-
-func (m *MockLogger) Error() *MockLogger {
-	return m
-}
-
-func (m *MockLogger) Msg(msg string) {
-	m.Called(msg)
-}
-
-func TestSniffer_StartAndStop(t *testing.T) {
-	opts := &ProfilingConfig{
+func TestSniffer_New(t *testing.T) {
+	config := ProfilingConfig{
 		Enabled:           true,
-		EnablePprofServer: false,
 		Interval:          "1s",
-		Directory:         t.TempDir(),
+		Directory:         "/tmp/test",
+		ServerHost:        "localhost",
+		ServerPort:        8080,
+		EnablePprofServer: true,
+		PprofPort:         8081,
+		FileLogging:       false,
+		MaxSize:           100,
+	}
+
+	sniffer := New(config)
+
+	assert.NotNil(t, sniffer)
+	assert.Equal(t, &config, sniffer.opts)
+	assert.Nil(t, sniffer.nextRotationHour)
+	assert.Nil(t, sniffer.lastSnapshot)
+	assert.Nil(t, sniffer.ctx)
+	assert.Nil(t, sniffer.cancel)
+	assert.Nil(t, sniffer.pprofServer)
+}
+
+func TestSniffer_Start_Disabled(t *testing.T) {
+	config := ProfilingConfig{
+		Enabled: false,
+	}
+
+	sniffer := New(config)
+	ctx := context.Background()
+
+	err := sniffer.Start(ctx)
+
+	assert.NoError(t, err)
+	assert.Nil(t, sniffer.ctx)
+	assert.Nil(t, sniffer.cancel)
+}
+
+func TestSniffer_Start_NilContext(t *testing.T) {
+	config := ProfilingConfig{
+		Enabled: true,
+	}
+
+	sniffer := New(config)
+
+	err := sniffer.Start(nil)
+
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "sniffer context is nil")
+}
+
+func TestSniffer_Start_Enabled(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	config := ProfilingConfig{
+		Enabled:           true,
+		Interval:          "100ms",
+		Directory:         tmpDir,
+		ServerHost:        "127.0.0.1",
+		ServerPort:        0,     // Use random port to avoid conflicts
+		EnablePprofServer: false, // Disable to avoid port conflicts in tests
+		FileLogging:       false, // Disable file logging for this test
 		MaxSize:           1,
 	}
 
-	s := &Sniffer{
-		opts: opts,
-	}
+	sniffer := New(config)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
 
-	// Start the sniffer
-	ctx := context.Background()
-	err := s.Start(ctx)
+	err := sniffer.Start(ctx)
+
 	assert.NoError(t, err)
+	assert.NotNil(t, sniffer.ctx)
+	assert.NotNil(t, sniffer.cancel)
 
 	// Stop the sniffer
-	s.Stop()
+	sniffer.Stop()
 }
 
-func TestSniffer_CaptureStats(t *testing.T) {
-	tempDir := t.TempDir()
-	defer func() {
-		_ = os.RemoveAll(tempDir)
-	}()
+func TestSniffer_Start_WithFileLogging(t *testing.T) {
+	tmpDir := t.TempDir()
 
-	opts := &ProfilingConfig{
-		Enabled:     true,
-		Directory:   tempDir,
-		Interval:    "1s",
-		MaxSize:     1,
-		FileLogging: true,
+	config := ProfilingConfig{
+		Enabled:           true,
+		Interval:          "50ms",
+		Directory:         tmpDir,
+		ServerHost:        "127.0.0.1",
+		ServerPort:        0, // Use random port
+		EnablePprofServer: false,
+		FileLogging:       true,
+		MaxSize:           1,
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
-	s := &Sniffer{
-		opts:   opts,
-		ctx:    ctx,
-		cancel: cancel,
-	}
+	sniffer := New(config)
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
 
-	// Start capturing stats
-	go func() {
-		err := s.startCapturingStats()
-		assert.NoError(t, err)
-	}()
-
-	// Wait for stats file to be created
-	time.Sleep(2 * time.Second)
-
-	statsFile := filepath.Join(tempDir, "stats.json")
-	_, err := os.Stat(statsFile)
+	err := sniffer.Start(ctx)
 	assert.NoError(t, err)
 
-	// Stop capturing stats
-	s.Stop()
+	// Wait for some stats to be written
+	time.Sleep(200 * time.Millisecond)
+
+	// Stop the sniffer
+	sniffer.Stop()
+
+	// Check if stats file was created
+	statsFile := filepath.Join(tmpDir, "stats.json")
+	assert.FileExists(t, statsFile)
+
+	// Check if file contains valid JSON
+	data, err := os.ReadFile(statsFile)
+	require.NoError(t, err, "Should be able to read stats file")
+	require.NotEmpty(t, data, "Stats file should not be empty")
+
+	// The stats file contains multiple JSON objects (one per interval), separated by newlines
+	// We need to parse the first complete JSON object
+	lines := bytes.Split(bytes.TrimSpace(data), []byte("\n"))
+	require.NotEmpty(t, lines, "Stats file should contain at least one line")
+
+	// Find the first non-empty line and parse it as JSON
+	var firstValidLine []byte
+	for _, line := range lines {
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) > 0 {
+			firstValidLine = trimmed
+			break
+		}
+	}
+	require.NotEmpty(t, firstValidLine, "Should find at least one valid JSON line")
+
+	var stats Stats
+	err = json.Unmarshal(firstValidLine, &stats)
+	require.NoError(t, err, "Should be able to unmarshal stats JSON from first line")
+
+	assert.NotEmpty(t, stats.Timestamp)
+	assert.NotNil(t, stats.MemStats)
+	assert.NotNil(t, stats.CPUStats)
 }
 
-func TestSniffer_RotateFileIfNeeded(t *testing.T) {
-	tempDir := t.TempDir()
-	defer func() {
-		_ = os.RemoveAll(tempDir)
-	}()
+func TestSniffer_Start_WithSnapshotServer(t *testing.T) {
+	tmpDir := t.TempDir()
 
-	statsFile := filepath.Join(tempDir, "stats.json")
-	opts := &ProfilingConfig{
-		Directory: tempDir,
-		MaxSize:   1,
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	s := &Sniffer{
-		opts:   opts,
-		ctx:    ctx,
-		cancel: cancel,
+	config := ProfilingConfig{
+		Enabled:           true,
+		Interval:          "50ms",
+		Directory:         tmpDir,
+		ServerHost:        "127.0.0.1",
+		ServerPort:        0, // Use random port
+		EnablePprofServer: false,
+		FileLogging:       true,
+		MaxSize:           1,
 	}
 
-	// Create a new file
-	f, encoder, err := s.rotateFileIfNeeded(nil, nil, statsFile, opts.MaxSize)
+	sniffer := New(config)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+
+	err := sniffer.Start(ctx)
 	assert.NoError(t, err)
 
-	// write some data
-	err = os.WriteFile(statsFile, []byte("test data"), 0644)
+	// Wait for some stats to be captured
+	time.Sleep(150 * time.Millisecond)
+
+	// Check if snapshot is available
+	sniffer.mu.Lock()
+	snapshot := sniffer.lastSnapshot
+	sniffer.mu.Unlock()
+
+	assert.NotNil(t, snapshot)
+
+	// Stop the sniffer
+	sniffer.Stop()
+}
+
+func TestSniffer_Stop_Multiple(t *testing.T) {
+	config := ProfilingConfig{
+		Enabled:           true,
+		Interval:          "100ms",
+		Directory:         t.TempDir(),
+		ServerHost:        "127.0.0.1",
+		ServerPort:        0,
+		EnablePprofServer: false,
+		FileLogging:       false,
+		MaxSize:           1,
+	}
+
+	sniffer := New(config)
+	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
+	defer cancel()
+
+	err := sniffer.Start(ctx)
 	assert.NoError(t, err)
 
-	// move s.nextRotationHour to the past
-	nextRotationHour := time.Now().Add(-time.Hour)
-	s.nextRotationHour = &nextRotationHour
+	// Stop multiple times should not panic
+	assert.NotPanics(t, func() {
+		sniffer.Stop()
+		sniffer.Stop()
+		sniffer.Stop()
+	})
+}
 
-	// Rotate the file
-	f, encoder, err = s.rotateFileIfNeeded(f, encoder, statsFile, 0)
-	assert.NoError(t, err)
-	assert.NotNil(t, f)
-	assert.NotNil(t, encoder)
+func TestSniffer_Stop_BeforeStart(t *testing.T) {
+	config := ProfilingConfig{
+		Enabled: true,
+	}
 
-	// Verify the old file was rotated
-	files, err := os.ReadDir(tempDir)
+	sniffer := New(config)
+
+	// Stop before start should not panic
+	assert.NotPanics(t, func() {
+		sniffer.Stop()
+	})
+}
+
+func TestSniffer_MultipleInstances(t *testing.T) {
+	tmpDir1 := t.TempDir()
+	tmpDir2 := t.TempDir()
+
+	config1 := ProfilingConfig{
+		Enabled:           true,
+		Interval:          "100ms",
+		Directory:         tmpDir1,
+		ServerHost:        "127.0.0.1",
+		ServerPort:        0, // Random port
+		EnablePprofServer: false,
+		FileLogging:       false,
+		MaxSize:           1,
+	}
+
+	config2 := ProfilingConfig{
+		Enabled:           true,
+		Interval:          "100ms",
+		Directory:         tmpDir2,
+		ServerHost:        "127.0.0.1",
+		ServerPort:        0, // Random port
+		EnablePprofServer: false,
+		FileLogging:       false,
+		MaxSize:           1,
+	}
+
+	// Create two independent sniffer instances
+	sniffer1 := New(config1)
+	sniffer2 := New(config2)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
+	defer cancel()
+
+	// Start both sniffers - should work without conflicts
+	err1 := sniffer1.Start(ctx)
+	err2 := sniffer2.Start(ctx)
+
+	assert.NoError(t, err1)
+	assert.NoError(t, err2)
+
+	// Both should be running independently
+	assert.NotNil(t, sniffer1.ctx)
+	assert.NotNil(t, sniffer2.ctx)
+
+	// Stop both
+	sniffer1.Stop()
+	sniffer2.Stop()
+}
+
+func TestSniffer_ConcurrentAccess(t *testing.T) {
+	config := ProfilingConfig{
+		Enabled:           true,
+		Interval:          "10ms",
+		Directory:         t.TempDir(),
+		ServerHost:        "127.0.0.1",
+		ServerPort:        0,
+		EnablePprofServer: false,
+		FileLogging:       true,
+		MaxSize:           1,
+	}
+
+	sniffer := New(config)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+
+	err := sniffer.Start(ctx)
 	assert.NoError(t, err)
-	assert.Greater(t, len(files), 1)
+
+	// Simulate concurrent access to lastSnapshot
+	done := make(chan bool, 10)
+
+	// Multiple goroutines reading snapshot
+	for i := 0; i < 5; i++ {
+		go func() {
+			for j := 0; j < 10; j++ {
+				sniffer.mu.Lock()
+				_ = sniffer.lastSnapshot
+				sniffer.mu.Unlock()
+				time.Sleep(5 * time.Millisecond)
+			}
+			done <- true
+		}()
+	}
+
+	// Wait for all readers
+	for i := 0; i < 5; i++ {
+		select {
+		case <-done:
+		case <-time.After(1 * time.Second):
+			t.Fatal("Concurrent read test timed out")
+		}
+	}
+
+	sniffer.Stop()
+}
+
+func TestSniffer_InvalidInterval(t *testing.T) {
+	config := ProfilingConfig{
+		Enabled:           true,
+		Interval:          "invalid-duration",
+		Directory:         t.TempDir(),
+		ServerHost:        "127.0.0.1",
+		ServerPort:        0,
+		EnablePprofServer: false,
+		FileLogging:       false,
+		MaxSize:           1,
+	}
+
+	sniffer := New(config)
+	ctx := context.Background()
+
+	err := sniffer.Start(ctx)
+
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "error parsing watch interval")
+}
+
+func TestSniffer_DirectoryCreation(t *testing.T) {
+	tmpDir := t.TempDir()
+	nonExistentDir := filepath.Join(tmpDir, "subdir", "deep", "path")
+
+	config := ProfilingConfig{
+		Enabled:           true,
+		Interval:          "100ms",
+		Directory:         nonExistentDir,
+		ServerHost:        "127.0.0.1",
+		ServerPort:        0,
+		EnablePprofServer: false,
+		FileLogging:       false,
+		MaxSize:           1,
+	}
+
+	sniffer := New(config)
+	ctx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
+	defer cancel()
+
+	err := sniffer.Start(ctx)
+	assert.NoError(t, err)
+
+	// Check that directory was created
+	assert.DirExists(t, nonExistentDir)
+
+	sniffer.Stop()
+}
+
+func TestSniffer_Stats_Collection(t *testing.T) {
+	config := ProfilingConfig{Enabled: true}
+	sniffer := New(config)
+
+	// Allocate memory that we want to keep alive during the test
+	data := make([]byte, 2*1024*1024) // 2MB allocation
+	for i := range data {
+		data[i] = byte(i % 256) // Initialize to prevent further optimizations
+	}
+
+	memStats, cpuStats := sniffer.collectStats()
+
+	// Verify memory stats using non-rounded fields first
+	assert.NotNil(t, memStats)
+	assert.Greater(t, memStats.Alloc, uint64(0), "Raw allocated bytes should always be > 0")
+	assert.Greater(t, memStats.Sys, uint64(0), "System memory should always be > 0")
+
+	// MiB fields can legitimately be 0 when rounded down, so use >= 0
+	assert.GreaterOrEqual(t, memStats.AllocMiB, uint64(0), "AllocMiB can be 0 when allocation < 1MiB")
+	assert.GreaterOrEqual(t, memStats.SysMiB, memStats.AllocMiB, "SysMiB should be >= AllocMiB")
+
+	// Test memory allocation invariants
+	assert.GreaterOrEqual(t, memStats.Mallocs, memStats.Frees, "Mallocs should be >= Frees")
+	assert.Equal(t, memStats.Mallocs-memStats.Frees, memStats.LiveObjects, "LiveObjects = Mallocs - Frees")
+
+	// Heap stats relationships
+	assert.GreaterOrEqual(t, memStats.HeapSys, memStats.HeapAlloc, "HeapSys should be >= HeapAlloc")
+	assert.Equal(t, memStats.HeapIdle+memStats.HeapInuse, memStats.HeapSys, "HeapIdle + HeapInuse = HeapSys")
+
+	// Verify CPU stats
+	assert.NotNil(t, cpuStats)
+	assert.Greater(t, cpuStats.NumGoroutines, 0, "Should have at least one goroutine")
+	assert.Greater(t, cpuStats.NumCPU, 0, "Should have at least one CPU")
+	assert.GreaterOrEqual(t, cpuStats.NumCgoCalls, int64(0), "CGO calls count should be >= 0")
+
+	// Keep the allocated data until the end to ensure it affects memory stats
+	runtime.KeepAlive(data)
+}
+
+func TestSniffer_ResourceCleanup(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	config := ProfilingConfig{
+		Enabled:           true,
+		Interval:          "50ms",
+		Directory:         tmpDir,
+		ServerHost:        "127.0.0.1",
+		ServerPort:        0, // Use dynamic port allocation to avoid conflicts
+		EnablePprofServer: true,
+		PprofPort:         0, // Use dynamic port allocation to avoid conflicts
+		FileLogging:       true,
+		MaxSize:           1,
+	}
+
+	sniffer := New(config)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+
+	// Start sniffer
+	err := sniffer.Start(ctx)
+	assert.NoError(t, err)
+
+	// Verify resources are allocated
+	assert.NotNil(t, sniffer.ctx)
+	assert.NotNil(t, sniffer.cancel)
+
+	// Wait for servers to start and files to be created
+	time.Sleep(100 * time.Millisecond)
+
+	// Verify file was created (indicates file logging is active)
+	statsFile := filepath.Join(tmpDir, "stats.json")
+	assert.Eventually(t, func() bool {
+		_, err := os.Stat(statsFile)
+		return err == nil
+	}, 200*time.Millisecond, 10*time.Millisecond)
+
+	// Stop sniffer
+	ctx = sniffer.ctx // Capture context before Stop() clears it
+	sniffer.Stop()
+
+	// 1. Verify context cancellation
+	if ctx != nil {
+		select {
+		case <-ctx.Done():
+			// Expected - context was canceled
+		case <-time.After(100 * time.Millisecond):
+			t.Error("Context was not canceled after Stop()")
+		}
+	} else {
+		t.Error("Context should have been set before Stop()")
+	}
+
+	// 2. Verify HTTP servers are shut down by creating multiple sniffer instances sequentially
+	// If ports weren't properly released, subsequent instances would fail
+	time.Sleep(100 * time.Millisecond) // Give servers time to shut down
+
+	// Test that we can create and start multiple sniffers in succession
+	// This validates that ports are properly released
+	for i := 0; i < 3; i++ {
+		snifferTest := New(config) // Each gets its own dynamic ports
+		ctxTest, cancelTest := context.WithTimeout(context.Background(), 500*time.Millisecond)
+
+		err := snifferTest.Start(ctxTest)
+		assert.NoError(t, err, "Should be able to start sniffer instance %d after proper cleanup", i+1)
+
+		snifferTest.Stop()
+		cancelTest()
+
+		// Brief pause between iterations to ensure complete cleanup
+		time.Sleep(50 * time.Millisecond)
+	}
+
+	// 3. Verify internal state is cleared
+	sniffer.mu.Lock()
+	pprofServer := sniffer.pprofServer
+	sniffer.mu.Unlock()
+	assert.Nil(t, pprofServer, "pprofServer should be nil after Stop()")
 }
 
 func TestSniffer_WriteStatsToFile(t *testing.T) {
@@ -139,29 +517,229 @@ func TestSniffer_WriteStatsToFile(t *testing.T) {
 	statsFile := filepath.Join(tempDir, "stats.json")
 	f, err := os.Create(statsFile)
 	assert.NoError(t, err)
-	defer func() {
-		_ = f.Close()
-		_ = os.RemoveAll(tempDir)
-	}()
+	defer f.Close()
 
 	encoder := json.NewEncoder(f)
 
-	ctx, cancel := context.WithCancel(context.Background())
-	s := &Sniffer{
-		ctx:    ctx,
-		cancel: cancel,
-	}
+	sniffer := New(ProfilingConfig{})
 
 	memStats := &MemStats{AllocMiB: 10, SysMiB: 30, NumGC: 5}
 	cpuStats := &CPUStats{NumGoroutines: 10, NumCPU: 4, NumCgoCalls: 100}
 
 	// Write stats to file
-	err = s.writeStatsToFile(encoder, memStats, cpuStats)
+	err = sniffer.writeStatsToFile(encoder, memStats, cpuStats)
 	assert.NoError(t, err)
 
+	// Verify lastSnapshot was set
+	sniffer.mu.Lock()
+	snapshot := sniffer.lastSnapshot
+	sniffer.mu.Unlock()
+
+	assert.NotNil(t, snapshot)
+	assert.Equal(t, memStats, snapshot.MemStats)
+	assert.Equal(t, cpuStats, snapshot.CPUStats)
+
 	// Verify the file content
+	f.Close()
 	content, err := os.ReadFile(statsFile)
 	assert.NoError(t, err)
 	assert.Contains(t, string(content), `"alloc_mib"`)
 	assert.Contains(t, string(content), `"num_gc"`)
+}
+
+// Benchmark tests
+func BenchmarkSniffer_CollectStats(b *testing.B) {
+	config := ProfilingConfig{Enabled: true}
+	sniffer := New(config)
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		sniffer.collectStats()
+	}
+}
+
+func BenchmarkSniffer_WriteStats(b *testing.B) {
+	config := ProfilingConfig{Enabled: true}
+	sniffer := New(config)
+
+	// Create temporary file
+	tmpFile, err := os.CreateTemp("", "bench-stats-*.json")
+	require.NoError(b, err)
+	defer os.Remove(tmpFile.Name())
+	defer tmpFile.Close()
+
+	encoder := json.NewEncoder(tmpFile)
+	memStats, cpuStats := sniffer.collectStats()
+
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		err := sniffer.writeStatsToFile(encoder, memStats, cpuStats)
+		require.NoError(b, err)
+	}
+}
+
+func TestSniffer_SynchronousShutdown(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	config := ProfilingConfig{
+		Enabled:           true,
+		Interval:          "50ms",
+		Directory:         tmpDir,
+		ServerHost:        "127.0.0.1",
+		ServerPort:        0, // Use random port
+		EnablePprofServer: true,
+		PprofPort:         0, // Use random port
+		FileLogging:       true,
+		MaxSize:           1,
+	}
+
+	sniffer := New(config)
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+
+	err := sniffer.Start(ctx)
+	assert.NoError(t, err)
+
+	// Wait for components to start
+	time.Sleep(100 * time.Millisecond)
+
+	// Measure shutdown time
+	start := time.Now()
+	ctx = sniffer.ctx // Capture context before Stop() clears it
+	sniffer.Stop()
+	elapsed := time.Since(start)
+
+	// Shutdown should be reasonably fast
+	assert.Less(t, elapsed, 500*time.Millisecond, "Shutdown should be reasonably fast and synchronous")
+
+	// Verify all resources are cleaned up immediately
+	sniffer.mu.Lock()
+	pprofServer := sniffer.pprofServer
+	sniffer.mu.Unlock()
+	assert.Nil(t, pprofServer, "pprofServer should be nil immediately after Stop()")
+
+	// Context should be canceled
+	if ctx != nil {
+		select {
+		case <-ctx.Done():
+			// Expected
+		default:
+			t.Error("Context should be canceled after Stop()")
+		}
+	} else {
+		t.Error("Context should have been set before Stop()")
+	}
+}
+
+// TestSniffer_Start_PartialFailureCleanup verifies that Start() cleans up resources
+// when startCapturingStats() fails after servers have been started
+func TestSniffer_Start_PartialFailureCleanup(t *testing.T) {
+	// Reserve free ports for testing port cleanup
+	snapshotListener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err, "Should be able to reserve snapshot server port")
+	snapshotPort := snapshotListener.Addr().(*net.TCPAddr).Port
+	snapshotListener.Close()
+
+	pprofListener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err, "Should be able to reserve pprof server port")
+	pprofPort := pprofListener.Addr().(*net.TCPAddr).Port
+	pprofListener.Close()
+
+	config := ProfilingConfig{
+		Enabled:           true,
+		Interval:          "invalid-duration", // This will cause startCapturingStats() to fail
+		Directory:         t.TempDir(),
+		ServerHost:        "127.0.0.1",
+		ServerPort:        snapshotPort, // Use reserved port
+		EnablePprofServer: true,
+		PprofPort:         pprofPort, // Use reserved port
+		FileLogging:       false,
+		MaxSize:           1,
+	}
+
+	sniffer := New(config)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	// Start should fail due to invalid interval
+	err = sniffer.Start(ctx)
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "error parsing watch interval")
+
+	// Verify that resources are properly cleaned up after failure
+	assert.Nil(t, sniffer.cancel, "Context cancel function should be cleaned up")
+
+	sniffer.mu.Lock()
+	pprofServer := sniffer.pprofServer
+	sniffer.mu.Unlock()
+	assert.Nil(t, pprofServer, "pprofServer should be nil after cleanup")
+
+	// Verify that ports are released by trying to bind to the same ports again
+	// If servers were still running, this would fail with address-in-use error
+	testListener1, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", snapshotPort))
+	if err == nil {
+		testListener1.Close()
+	}
+	assert.NoError(t, err, "Snapshot server port should be released after cleanup")
+
+	testListener2, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", pprofPort))
+	if err == nil {
+		testListener2.Close()
+	}
+	assert.NoError(t, err, "Pprof server port should be released after cleanup")
+
+	// Also verify that we can start a new sniffer after cleanup
+	config.Interval = "100ms" // Fix the interval
+	config.ServerPort = 0     // Use dynamic ports for new instance
+	config.PprofPort = 0      // Use dynamic ports for new instance
+	sniffer2 := New(config)
+
+	err = sniffer2.Start(ctx)
+	assert.NoError(t, err, "Should be able to start new sniffer after cleanup")
+	sniffer2.Stop()
+}
+
+// TestSniffer_Start_EarlyFailureCleanup verifies cleanup when Start() fails early
+func TestSniffer_Start_EarlyFailureCleanup(t *testing.T) {
+	// Create a temp directory and make it read-only to force directory creation failure
+	tmpDir := t.TempDir()
+	readOnlyDir := filepath.Join(tmpDir, "readonly")
+	err := os.Mkdir(readOnlyDir, 0755)
+	require.NoError(t, err)
+
+	// Make the directory read-only (remove write permissions)
+	err = os.Chmod(readOnlyDir, 0444)
+	require.NoError(t, err)
+
+	// Restore permissions when test finishes
+	t.Cleanup(func() {
+		os.Chmod(readOnlyDir, 0755) // Restore permissions for cleanup
+	})
+
+	// Try to create a subdirectory inside the read-only directory
+	invalidDir := filepath.Join(readOnlyDir, "cannot", "be", "created")
+
+	config := ProfilingConfig{
+		Enabled:           true,
+		Interval:          "100ms",
+		Directory:         invalidDir, // This will cause directory creation to fail
+		ServerHost:        "127.0.0.1",
+		ServerPort:        0,
+		EnablePprofServer: false,
+		FileLogging:       true, // Enable file logging to trigger directory creation
+		MaxSize:           1,
+	}
+
+	sniffer := New(config)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	// Start should fail due to directory creation failure
+	err = sniffer.Start(ctx)
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to create output directory")
+
+	// Verify that context and cancel are properly cleaned up after early failure
+	assert.Nil(t, sniffer.cancel, "Context cancel function should be cleaned up")
+	assert.Nil(t, sniffer.ctx, "Context should be cleaned up")
 }

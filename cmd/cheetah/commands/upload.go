@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/rs/zerolog"
 	"github.com/spf13/cobra"
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/internal/core"
@@ -125,8 +126,9 @@ var uploadCmd = &cobra.Command{
 //   - syncController: could handle bidirectional synchronization
 //   - migrationController: could manage data migration workflows
 type uploadController struct {
-	cfg    *config.Config
-	cfgMux sync.RWMutex // protects cfg during hot reload
+	cfg      *config.Config
+	cfgMux   sync.RWMutex // protects cfg during hot reload
+	profiler *sniff.Sniffer
 }
 
 // newUploadController creates a new instance of uploadController with the given configuration.
@@ -265,58 +267,51 @@ func (uc *uploadController) startPipelinesWithHotReload(ctx context.Context, sta
 	var cancelPipelineCtx context.CancelFunc
 	var pipelinesDone chan struct{} // closed when all pipelines have stopped
 	var pipelineStarted bool
+	logger := logx.As()
 
 	defer func() {
-		logx.As().Info().Msg("Upload controller shutting down, stopping all pipelines...")
+		logger.Info().Msg("Upload controller shutting down, stopping all pipelines...")
 		if cancelPipelineCtx != nil {
 			cancelPipelineCtx() // stop all pipelines
 		}
 
-		logx.As().Info().Msg("Waiting for pipelines to stop...")
+		logger.Info().Msg("Waiting for pipelines to stop...")
 		if pipelinesDone != nil {
 			<-pipelinesDone // Wait for pipelines to finish (receive final status)
 		}
 
-		logx.As().Info().Msg("All pipelines stopped, upload controller shutdown complete")
+		logger.Info().Msg("All pipelines stopped, upload controller shutdown complete")
+
+		// stop profiler if running
+		uc.stopProfiler(logger)
 
 		// send final stopped status if possible (non-blocking due to buffer)
 		reportStatus(statusCh, Stopped)
 
-		logx.As().Info().Msg("Closing uploader status channel")
+		logger.Info().Msg("Closing uploader status channel")
 		close(statusCh)
 	}()
 
 	uc.cfgMux.RLock()
 	pipelines := uc.cfg.Pipelines
 	profiling := uc.cfg.Profiling
-	logging := uc.cfg.Log
+	loggingCfg := uc.cfg.Log
 	uc.cfgMux.RUnlock()
 
-	// Start profiling with controller's config
-	if profiling != nil && profiling.Enabled {
-		err := sniff.Start(ctx, *profiling)
-		if err != nil {
-			logx.As().Error().Err(err).Msg("Failed to start profiler; profiling will be disabled")
-		} else {
-			logx.As().Info().Msg("Profiler started successfully")
-		}
-	} else {
-		logx.As().Debug().Msg("Profiling is disabled")
-	}
+	uc.startProfiler(ctx, profiling, logger)
 
 	// start all pipelines
 	ctxPipeline, cancelPipelineCtx = context.WithCancel(ctx)
 	pipelinesDone, pipelineStarted = uc.startPipelines(ctxPipeline, cancelPipelineCtx, pipelines)
 	if pipelineStarted {
 		reportStatus(statusCh, Started)
-		logx.As().Info().Msg("Uploader pipelines started successfully")
+		logger.Info().Msg("Uploader pipelines started successfully")
 	} else {
 		reportStatus(statusCh, Paused)
-		logx.As().Warn().Msg("Uploader pipelines paused; waiting for configuration changes...")
+		logger.Warn().Msg("Uploader pipelines paused; waiting for configuration changes...")
 	}
 
 	// listen for configuration changes
-	logger := logx.As()
 	for {
 		select {
 		case <-ctx.Done():
@@ -335,24 +330,16 @@ func (uc *uploadController) startPipelinesWithHotReload(ctx context.Context, sta
 			uc.cfgMux.RLock()
 			configPath := uc.cfg.Path
 			uc.cfgMux.RUnlock()
-
 			newCfg, err := config.Initialize(configPath)
 			if err != nil {
 				logx.As().Error().Err(err).Msg("Failed to initialize config, continuing with existing config")
 				continue
 			}
 
-			// stop profiling if enabled (cleanup resources, flush profiles)
-			logger.Info().Msg("Stopping profiling before config reload...")
-			sniff.Stop()
-
-			// Give sniff.Stop() time to complete cleanup, including pprof server shutdown
-			time.Sleep(300 * time.Millisecond)
-
+			// Stop all pipelines before applying new configuration
 			if cancelPipelineCtx != nil {
-				cancelPipelineCtx() // stop all pipelines
+				cancelPipelineCtx()
 			}
-
 			if pipelinesDone != nil {
 				<-pipelinesDone // Wait for all pipelines to actually stop
 			}
@@ -362,14 +349,17 @@ func (uc *uploadController) startPipelinesWithHotReload(ctx context.Context, sta
 			uc.cfg = newCfg
 			pipelines = newCfg.Pipelines
 			profiling = newCfg.Profiling
-			logging = newCfg.Log
+			loggingCfg = newCfg.Log
 			uc.cfgMux.Unlock()
 
-			logger.Info().Any("config", newCfg).Msg("Reloaded configuration change, attempting to restart pipelines with new config")
+			logger.Info().
+				Str("config-path", newCfg.Path).
+				Str("hash", newCfg.Hash).
+				Msg("Reloaded configuration change, attempting to restart pipelines with new config")
 
 			// reinitialize logger
-			if logging != nil {
-				err = logx.Initialize(*logging)
+			if loggingCfg != nil {
+				err = logx.Initialize(*loggingCfg)
 				if err != nil {
 					logger.Error().Err(err).Msg("Failed to re-initialize logger after config reload; continuing with existing logger configuration")
 				} else {
@@ -378,52 +368,92 @@ func (uc *uploadController) startPipelinesWithHotReload(ctx context.Context, sta
 				}
 			}
 
-			// restart profiling with new configuration if enabled
-			if profiling != nil && profiling.Enabled {
-				logger.Info().Msg("Restarting profiling with new configuration...")
-
-				// Retry profiling start with backoff in case of "already running" errors
-				maxRetries := 3
-				retryDelay := 200 * time.Millisecond
-				var err error
-
-				for attempt := 1; attempt <= maxRetries; attempt++ {
-					err = sniff.Start(ctx, *profiling)
-					if err == nil {
-						logger.Info().Msg("Profiler restarted successfully with new configuration")
-						break
-					}
-
-					logger.Warn().
-						Err(err).
-						Int("attempt", attempt).
-						Int("maxRetries", maxRetries).
-						Msg("Failed to start profiler, retrying...")
-
-					if attempt < maxRetries {
-						time.Sleep(retryDelay)
-						retryDelay *= 2 // Exponential backoff
-					}
-				}
-
-				if err != nil {
-					logger.Error().Err(err).Msg("Failed to start profiler after all retry attempts; profiling will be disabled until next successful reload")
-				}
-			} else {
-				logger.Info().Msg("Profiling disabled in new configuration, profiler stopped")
-			}
+			// restart profiler with new configuration
+			uc.startProfiler(ctx, profiling, logger)
 
 			// restart all pipelines with new configuration
 			ctxPipeline, cancelPipelineCtx = context.WithCancel(ctx)
 			pipelinesDone, pipelineStarted = uc.startPipelines(ctxPipeline, cancelPipelineCtx, pipelines)
 			if pipelineStarted {
 				reportStatus(statusCh, Restarted)
-				logx.As().Info().Msg("Uploader pipelines restarted successfully")
+				logger.Info().Msg("Uploader pipelines restarted successfully")
 			} else {
 				reportStatus(statusCh, Paused)
-				logx.As().Warn().Msg("Uploader pipelines paused; waiting for configuration changes...")
+				logger.Warn().Msg("Uploader pipelines paused; waiting for configuration changes...")
 			}
 		}
+	}
+}
+
+// Context-aware sleep helper
+func sleepWithContext(ctx context.Context, duration time.Duration) bool {
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return false // Cancelled
+	case <-timer.C:
+		return true // Completed
+	}
+}
+
+func (uc *uploadController) startProfiler(ctx context.Context, profiling *sniff.ProfilingConfig, logger *zerolog.Logger) {
+	// stop existing profiler if running
+	uc.stopProfiler(logger)
+
+	// start profiling with new configuration if enabled
+	if profiling != nil && profiling.Enabled {
+		// Retry profiling start with context-aware backoff
+		maxRetries := 3
+		retryDelay := 200 * time.Millisecond
+		var err error
+
+		for attempt := 1; attempt <= maxRetries; attempt++ {
+			// Create fresh sniffer instance for each attempt to avoid non-idempotent Start() issues
+			sniffer := sniff.New(*profiling)
+
+			err = sniffer.Start(ctx)
+			if err == nil {
+				// Success - assign to controller and exit
+				uc.profiler = sniffer
+				logger.Info().Msg("Profiler started successfully with new configuration")
+				break
+			}
+
+			// Failed attempt - clean up any partial state from the failed sniffer
+			sniffer.Stop() // Clean up any partially-started components
+
+			logger.Warn().
+				Err(err).
+				Int("attempt", attempt).
+				Int("maxRetries", maxRetries).
+				Msg("Failed to start profiler, retrying...")
+
+			if attempt < maxRetries {
+				if !sleepWithContext(ctx, retryDelay) {
+					logger.Info().Msg("Context cancelled during profiler retry backoff")
+					return
+				}
+				retryDelay *= 2
+			}
+		}
+
+		if err != nil {
+			logger.Error().Err(err).Msg("Failed to start profiler after all retry attempts; profiling will be disabled until next successful reload")
+			// uc.profiler remains nil - no assignment on failure
+		}
+	} else {
+		logger.Info().Msg("Profiling disabled in new configuration")
+	}
+}
+
+// stopProfiler stops the current profiler instance if running
+func (uc *uploadController) stopProfiler(logger *zerolog.Logger) {
+	if uc.profiler != nil {
+		logger.Info().Msg("Stopping profiler...")
+		uc.profiler.Stop() // fully synchronous - no need to sleep
+		uc.profiler = nil
 	}
 }
 

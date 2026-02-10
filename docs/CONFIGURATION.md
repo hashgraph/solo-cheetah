@@ -332,18 +332,21 @@ Any string value in storage configuration can be replaced by setting an environm
 
 **In your configuration:**
 ```yaml
-storage:
-  s3:
-    bucket: MY_S3_BUCKET          # Will use env var MY_S3_BUCKET if set
-    accessKey: S3_ACCESS_KEY      # Will use env var S3_ACCESS_KEY if set  
-    secretKey: S3_SECRET_KEY      # Will use env var S3_SECRET_KEY if set
-    endpoint: S3_ENDPOINT         # Will use env var S3_ENDPOINT if set
-    region: S3_REGION             # Will use env var S3_REGION if set
-    prefix: S3_PREFIX             # Will use env var S3_PREFIX if set
-  gcs:
-    bucket: GCS_BUCKET            # Will use env var GCS_BUCKET if set
-    accessKey: GCS_ACCESS_KEY     # Will use env var GCS_ACCESS_KEY if set
-    secretKey: GCS_SECRET_KEY     # Will use env var GCS_SECRET_KEY if set
+pipelines:
+  - name: default
+    processor:
+      storage:
+        s3:
+          bucket: MY_S3_BUCKET          # Will use env var MY_S3_BUCKET if set
+          accessKey: S3_ACCESS_KEY      # Will use env var S3_ACCESS_KEY if set  
+          secretKey: S3_SECRET_KEY      # Will use env var S3_SECRET_KEY if set
+          endpoint: S3_ENDPOINT         # Will use env var S3_ENDPOINT if set
+          region: S3_REGION             # Will use env var S3_REGION if set
+          prefix: S3_PREFIX             # Will use env var S3_PREFIX if set
+        gcs:
+          bucket: GCS_BUCKET            # Will use env var GCS_BUCKET if set
+          accessKey: GCS_ACCESS_KEY     # Will use env var GCS_ACCESS_KEY if set
+          secretKey: GCS_SECRET_KEY     # Will use env var GCS_SECRET_KEY if set
 ```
 
 **Set the environment variables:**
