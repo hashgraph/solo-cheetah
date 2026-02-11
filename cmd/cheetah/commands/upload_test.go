@@ -18,7 +18,7 @@ import (
 // TestMain runs once before all tests in this package
 func TestMain(m *testing.M) {
 	// Initialize logger once for all tests
-	err := logx.Initialize(&logx.LoggingConfig{
+	err := logx.Initialize(logx.LoggingConfig{
 		Level:          "debug",
 		ConsoleLogging: false, // Silent in tests
 	})
@@ -29,8 +29,37 @@ func TestMain(m *testing.M) {
 	// Run all tests
 	code := m.Run()
 
-	// Exit with test result code
+	// Exit with the same code as the tests
 	os.Exit(code)
+}
+
+// startPipelineManager is a testing helper that starts only the pipeline management system
+// without signal handling or flag parsing. This is used by unit tests to test the core
+// pipeline functionality in isolation.
+//
+// Parameters:
+//   - ctx: Context for cancellation and timeout control
+//   - probeInterval: How often to check for configuration changes
+//
+// Returns:
+//   - chan UploaderStatus: A channel that receives status updates and is closed when shutdown is complete
+func (uc *uploadController) startPipelineManager(ctx context.Context, probeInterval time.Duration) chan UploaderStatus {
+	// buffered so status sends from inner goroutines do not block
+	statusCh := make(chan UploaderStatus, 50)
+
+	// Create config probe to watch for configuration changes
+	uc.cfgMux.RLock()
+	probe := config.NewChangeProbe(uc.cfg)
+	uc.cfgMux.RUnlock()
+
+	// start config probe to watch for configuration changes
+	configChangedCh := make(chan struct{}, 1)
+	go probe.ProbeChanges(ctx, probeInterval, configChangedCh)
+
+	// start pipeline manager to handle config changes and pipeline lifecycle
+	go uc.startPipelinesWithHotReload(ctx, statusCh, configChangedCh)
+
+	return statusCh
 }
 
 // expectUploaderStatus reads the first status from ch within wait duration,
@@ -279,7 +308,7 @@ pipelines:
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		uploadStatus := runner.startUpload(ctx, 100*time.Millisecond)
+		uploadStatus := runner.startPipelineManager(ctx, 100*time.Millisecond)
 		expectUploaderStatus(t, uploadStatus, 500*time.Millisecond, Started)
 
 		// Disable pipeline (simulate pause via config change)
@@ -375,7 +404,7 @@ func TestUploadRunner_StartUpload(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		statusCh := runner.startUpload(ctx, 1*time.Second)
+		statusCh := runner.startPipelineManager(ctx, 1*time.Second)
 
 		expectUploaderStatus(t, statusCh, 200*time.Millisecond, Started)
 
@@ -397,7 +426,7 @@ func TestUploadRunner_StartUpload(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		uploaderStopped := runner.startUpload(ctx, 1*time.Second)
+		uploaderStopped := runner.startPipelineManager(ctx, 1*time.Second)
 
 		// Let uploader run
 		time.Sleep(200 * time.Millisecond)
@@ -455,7 +484,7 @@ pipelines:
 		runner := newUploadController(cfg)
 		ctx, cancel := context.WithCancel(context.Background())
 
-		uploaderStopped := runner.startUpload(ctx, 100*time.Millisecond)
+		uploaderStopped := runner.startPipelineManager(ctx, 100*time.Millisecond)
 
 		expectUploaderStatus(t, uploaderStopped, 200*time.Millisecond, Paused)
 		cancel()
@@ -467,7 +496,7 @@ pipelines:
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
-		uploaderStopped := runner.startUpload(ctx, 1*time.Second)
+		uploaderStopped := runner.startPipelineManager(ctx, 1*time.Second)
 
 		// Wait for initialization
 		time.Sleep(200 * time.Millisecond)
@@ -598,7 +627,7 @@ func TestUploadRunner_StartPipelinesAndWatch(t *testing.T) {
 		uploaderStatus := make(chan UploaderStatus)
 		configChanged := make(chan struct{})
 
-		go runner.startPipelinesAndWatch(ctx, uploaderStatus, configChanged)
+		go runner.startPipelinesWithHotReload(ctx, uploaderStatus, configChanged)
 
 		// Wait for initialization
 		time.Sleep(200 * time.Millisecond)
@@ -630,7 +659,7 @@ func TestUploadRunner_StartPipelinesAndWatch(t *testing.T) {
 		finished := make(chan UploaderStatus)
 		configChanged := make(chan struct{})
 
-		go runner.startPipelinesAndWatch(ctx, finished, configChanged)
+		go runner.startPipelinesWithHotReload(ctx, finished, configChanged)
 
 		// Wait for initialization
 		time.Sleep(200 * time.Millisecond)
@@ -700,7 +729,7 @@ pipelines:
 		finished := make(chan UploaderStatus)
 		configChanged := make(chan struct{})
 
-		go runner.startPipelinesAndWatch(ctx, finished, configChanged)
+		go runner.startPipelinesWithHotReload(ctx, finished, configChanged)
 
 		// Expect an initial "Paused" status because no pipelines are enabled
 		select {
@@ -753,7 +782,7 @@ func TestUploadRunnerIntegration(t *testing.T) {
 		defer cancel()
 
 		// Start upload with a fast probe interval for tests
-		statusCh := runner.startUpload(ctx, 100*time.Millisecond)
+		statusCh := runner.startPipelineManager(ctx, 100*time.Millisecond)
 
 		// Wait for initial startup
 		time.Sleep(300 * time.Millisecond)
@@ -850,7 +879,7 @@ func TestUploadRunner_StartPipelinesAndWatch_InvalidConfig(t *testing.T) {
 		statusCh := make(chan UploaderStatus, 10)
 		configChanged := make(chan struct{}, 1)
 
-		go runner.startPipelinesAndWatch(ctx, statusCh, configChanged)
+		go runner.startPipelinesWithHotReload(ctx, statusCh, configChanged)
 
 		// Wait for initial startup and expect Started status
 		expectUploaderStatus(t, statusCh, 500*time.Millisecond, Started)

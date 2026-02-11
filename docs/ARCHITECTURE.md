@@ -112,19 +112,19 @@ files      parallel   storage
 - `migrationController` - Future: data migration workflows
 
 **Key Functions:**
-- `startController()` - Main control loop
+- `run()` - Main entry point that handles signals, flags, and coordinates startup/shutdown
 - `startPipelines()` - Initializes all configured pipelines
-- `startPipelinesAndWatch()` - Monitors for config changes
+- `startPipelinesWithHotReload()` - Manages pipeline lifecycle with hot reload
 
 **Control Flow:**
 ```go
-1. Load configuration
-2. Start config change probe (every 30s default)
-3. Start all enabled pipelines
+1. Parse and validate flags (config-check-interval)
+2. Load configuration and start config change probe
+3. Start pipeline manager with hot reload capability
 4. Listen for:
-   - Config changes → reload pipelines
    - SIGINT/SIGTERM → graceful shutdown
    - Context cancellation → stop all
+   - Config changes → hot reload pipelines
 ```
 
 ### 2. Scanner

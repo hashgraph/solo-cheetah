@@ -1,16 +1,23 @@
 package sniff
 
 type MemStats struct {
+	Alloc           uint64 `json:"alloc"`
 	AllocMiB        uint64 `json:"alloc_mib"`
+	HeapAlloc       uint64 `json:"heap_alloc"`
 	HeapAllocMiB    uint64 `json:"heap_alloc_mib"`
+	HeapSys         uint64 `json:"heap_sys"`
 	HeapSysMiB      uint64 `json:"heap_sys_mib"`
+	HeapIdle        uint64 `json:"heap_idle"`
 	HeapIdleMiB     uint64 `json:"heap_idle_mib"`
+	HeapInuse       uint64 `json:"heap_in_use"`
 	HeapInuseMiB    uint64 `json:"heap_in_use_mib"`
+	HeapReleased    uint64 `json:"heap_released"`
 	HeapReleasedMiB uint64 `json:"heap_released_mib"`
 	HeapObjects     uint64 `json:"heap_objects"`
 	Mallocs         uint64 `json:"mallocs"`
 	Frees           uint64 `json:"frees"`
 	LiveObjects     uint64 `json:"live_objects"`
+	Sys             uint64 `json:"sys"`
 	SysMiB          uint64 `json:"sys_mib"`
 	NumGC           uint32 `json:"num_gc"`
 }

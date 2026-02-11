@@ -167,9 +167,8 @@ files      parallel   storage
 
 **Key Methods:**
 - `newUploadController()` - Create new upload controller instance
-- `run()` - Main execution loop
-- `startUpload()` - Starts upload pipelines with config probe
-- `startPipelinesAndWatch()` - Monitors for config changes and reloads
+- `run()` - Main entry point that handles signals, flags, and coordinates lifecycle
+- `startPipelinesWithHotReload()` - Manages pipeline lifecycle with hot reload capability
 - `startPipelines()` - Initializes all configured pipelines
 - `prepareProcessors()` - Sets up processors with storage backends
 - `startPipeline()` - Runs individual pipeline with scanner and processors
