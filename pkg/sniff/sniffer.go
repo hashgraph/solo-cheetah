@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	_ "net/http/pprof"
 	"os"
@@ -77,6 +78,14 @@ func (s *Sniffer) Start(ctx context.Context) error {
 		// Start pprof server with proper shutdown management
 		pprofAddr := fmt.Sprintf("%s:%d", s.opts.ServerHost, s.opts.PprofPort)
 
+		// Bind to port early to verify availability and avoid race condition
+		// Keep listener open and pass it to server to ensure port is held
+		listener, err := net.Listen("tcp", pprofAddr)
+		if err != nil {
+			s.Stop() // Clean up already started components
+			return fmt.Errorf("failed to bind pprof server to %s: %w", pprofAddr, err)
+		}
+
 		s.mu.Lock()
 		s.pprofServer = &http.Server{
 			Addr: pprofAddr,
@@ -91,7 +100,8 @@ func (s *Sniffer) Start(ctx context.Context) error {
 		go func() {
 			defer s.shutdownWg.Done()
 			logx.As().Info().Msg(fmt.Sprintf("Starting pprof server on %s", pprofAddr))
-			if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			// Use Serve() with pre-opened listener to avoid race condition
+			if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				logx.As().Error().Err(err).Msg("pprof server failed")
 			}
 			logx.As().Debug().Msg("Pprof server stopped")
@@ -129,6 +139,17 @@ func (s *Sniffer) Start(ctx context.Context) error {
 }
 
 func (s *Sniffer) Stop() {
+	// Store all needed config values before clearing state to avoid race conditions
+	var snapshotPort, pprofPort int
+	var serverHost string
+	var enablePprof bool
+	if s.opts != nil {
+		snapshotPort = s.opts.ServerPort
+		pprofPort = s.opts.PprofPort
+		serverHost = s.opts.ServerHost
+		enablePprof = s.opts.EnablePprofServer
+	}
+
 	// Cancel the context to signal all components to stop
 	if s.cancel != nil {
 		s.cancel()
@@ -137,7 +158,11 @@ func (s *Sniffer) Stop() {
 	// Wait for all components to finish shutdown
 	s.shutdownWg.Wait()
 
-	// Clear pprofServer reference after shutdown is complete
+	// Verify that ports are actually released before returning
+	// This ensures reliable hot reloads and prevents "address already in use" errors
+	s.verifyPortsReleased(snapshotPort, pprofPort, serverHost, enablePprof, 2*time.Second)
+
+	// Clear state after shutdown is complete
 	s.mu.Lock()
 	s.pprofServer = nil
 	s.cancel = nil
@@ -147,8 +172,66 @@ func (s *Sniffer) Stop() {
 	logx.As().Debug().Msg("Sniffer shutdown completed")
 }
 
+// verifyPortsReleased checks that the HTTP server ports are actually released
+// by attempting to bind to them temporarily. This prevents race conditions
+// during hot reloads where new servers try to bind before old servers fully release ports.
+func (s *Sniffer) verifyPortsReleased(snapshotPort, pprofPort int, serverHost string, enablePprof bool, maxWait time.Duration) {
+	if serverHost == "" {
+		return
+	}
+
+	checkInterval := 50 * time.Millisecond
+	deadline := time.Now().Add(maxWait)
+
+	portsToCheck := make(map[string]int)
+	if snapshotPort > 0 {
+		portsToCheck["snapshot"] = snapshotPort
+	}
+	if enablePprof && pprofPort > 0 {
+		portsToCheck["pprof"] = pprofPort
+	}
+
+	if len(portsToCheck) == 0 {
+		return // No ports to check
+	}
+
+	for time.Now().Before(deadline) && len(portsToCheck) > 0 {
+		for name, port := range portsToCheck {
+			addr := fmt.Sprintf("%s:%d", serverHost, port)
+			listener, err := net.Listen("tcp", addr)
+			if err == nil {
+				// Port is available - close listener and remove from check list
+				if err := listener.Close(); err != nil {
+					logx.As().Warn().Err(err).
+						Str("server", name).
+						Str("address", addr).
+						Msg("Warning: failed to close test listener for port verification")
+				}
+				delete(portsToCheck, name)
+				logx.As().Debug().
+					Str("server", name).
+					Str("address", addr).
+					Msg("Port successfully released")
+			}
+		}
+
+		if len(portsToCheck) > 0 {
+			time.Sleep(checkInterval)
+		}
+	}
+
+	// Log warning for any ports that are still not released
+	for name, port := range portsToCheck {
+		addr := fmt.Sprintf("%s:%d", serverHost, port)
+		logx.As().Warn().
+			Str("server", name).
+			Str("address", addr).
+			Dur("max_wait", maxWait).
+			Msg("Port may not be fully released after shutdown")
+	}
+}
+
 // startSnapshotServer starts an HTTP server to serve the last captured profiling data.
-// It is closed once the sniffer context is canceled.
 func (s *Sniffer) startSnapshotServer() error {
 	if s.ctx == nil {
 		return fmt.Errorf("sniffer context is nil")
@@ -176,12 +259,20 @@ func (s *Sniffer) startSnapshotServer() error {
 		Handler: mux,
 	}
 
+	// Bind to port early to verify availability and avoid race condition
+	// Keep listener open and pass it to server to ensure port is held
+	listener, err := net.Listen("tcp", serverURL)
+	if err != nil {
+		return fmt.Errorf("failed to bind snapshot server to %s: %w", serverURL, err)
+	}
+
 	// Track snapshot server goroutines for shutdown coordination
 	s.shutdownWg.Add(1)
 	go func() {
 		defer s.shutdownWg.Done()
 		logx.As().Info().Msg(fmt.Sprintf("Starting snapshot server on %s", serverURL))
-		if err := server.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+		// Use Serve() with pre-opened listener to avoid race condition
+		if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 			logx.As().Error().Err(err).Msg("snapshot server failed")
 		}
 		logx.As().Debug().Msg("Snapshot server stopped")
