@@ -94,9 +94,7 @@ Find ready-to-use configurations in `test/config/.cheetah/`:
 ## Community & Support
 
 - 🐛 **[Report Issues](https://github.com/hashgraph/solo-cheetah/issues)** - Bug reports and feature requests
-- 💬 **[Discussions](https://github.com/hashgraph/solo-cheetah/discussions)** - Questions and community help
 - 📋 **[Releases](https://github.com/hashgraph/solo-cheetah/releases)** - Download binaries
-- 📖 **[Wiki](https://github.com/hashgraph/solo-cheetah/wiki)** - Additional guides
 
 ---
 
