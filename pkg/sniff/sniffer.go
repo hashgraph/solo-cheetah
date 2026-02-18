@@ -74,7 +74,7 @@ func (s *Sniffer) Start(ctx context.Context) error {
 		return err
 	}
 
-	if s.opts.EnablePprofServer && s.opts.PprofPort > 0 {
+	if s.opts.EnablePprofServer {
 		// Start pprof server with proper shutdown management
 		pprofAddr := fmt.Sprintf("%s:%d", s.opts.ServerHost, s.opts.PprofPort)
 
@@ -113,17 +113,29 @@ func (s *Sniffer) Start(ctx context.Context) error {
 			defer s.shutdownWg.Done()
 			<-s.ctx.Done()
 			logx.As().Info().Msg("Shutting down pprof server...")
-			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			// Use shorter timeout for hot reload scenarios (1 second instead of 5)
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
 			defer cancel()
 
 			if err := server.Shutdown(shutdownCtx); err != nil {
-				logx.As().Error().Err(err).Msg("Failed to shut down pprof server gracefully")
-				// Force close if graceful shutdown fails
-				if closeErr := server.Close(); closeErr != nil {
-					logx.As().Error().Err(closeErr).Msg("Failed to force close pprof server")
+				switch {
+				case errors.Is(err, context.DeadlineExceeded):
+					logx.As().Warn().Err(err).Msg("Pprof server graceful shutdown timed out; forcing close")
+					// Force close immediately for faster hot reload
+					if closeErr := server.Close(); closeErr != nil {
+						logx.As().Error().Err(closeErr).Msg("Failed to force close pprof server after timeout")
+					}
+				case errors.Is(err, http.ErrServerClosed):
+					// Server already closed; no further action required
+					logx.As().Debug().Err(err).Msg("Pprof server already closed before shutdown completed")
+				default:
+					logx.As().Error().Err(err).Msg("Unexpected pprof server shutdown error; forcing close")
+					if closeErr := server.Close(); closeErr != nil {
+						logx.As().Error().Err(closeErr).Msg("Failed to force close pprof server after unexpected shutdown error")
+					}
 				}
 			} else {
-				logx.As().Info().Msg("Pprof server shut down successfully")
+				logx.As().Debug().Msg("Pprof server shut down successfully")
 			}
 		}()
 	}
@@ -160,7 +172,8 @@ func (s *Sniffer) Stop() {
 
 	// Verify that ports are actually released before returning
 	// This ensures reliable hot reloads and prevents "address already in use" errors
-	s.verifyPortsReleased(snapshotPort, pprofPort, serverHost, enablePprof, 2*time.Second)
+	// The verification loop will retry for up to 5 seconds with 50ms intervals
+	s.verifyPortsReleased(snapshotPort, pprofPort, serverHost, enablePprof, 5*time.Second)
 
 	// Clear state after shutdown is complete
 	s.mu.Lock()
@@ -283,14 +296,26 @@ func (s *Sniffer) startSnapshotServer() error {
 		defer s.shutdownWg.Done()
 		<-s.ctx.Done()
 		logx.As().Info().Msg("Shutting down snapshot server...")
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		// Use shorter timeout for hot reload scenarios (1 second instead of 5)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
 		defer cancel()
 
 		if err := sv.Shutdown(shutdownCtx); err != nil {
-			logx.As().Error().Err(err).Msg("Failed to shut down snapshot server")
-			// Force close if graceful shutdown fails
-			if closeErr := sv.Close(); closeErr != nil {
-				logx.As().Error().Err(closeErr).Msg("Failed to force close snapshot server")
+			switch {
+			case errors.Is(err, context.DeadlineExceeded):
+				logx.As().Warn().Err(err).Msg("Snapshot server graceful shutdown timed out; forcing close")
+				// Force close immediately for faster hot reload
+				if closeErr := sv.Close(); closeErr != nil {
+					logx.As().Error().Err(closeErr).Msg("Failed to force close snapshot server after timeout")
+				}
+			case errors.Is(err, http.ErrServerClosed):
+				// Server already closed; no further action required
+				logx.As().Debug().Err(err).Msg("Snapshot server already closed before shutdown completed")
+			default:
+				logx.As().Error().Err(err).Msg("Unexpected snapshot server shutdown error; forcing close")
+				if closeErr := sv.Close(); closeErr != nil {
+					logx.As().Error().Err(closeErr).Msg("Failed to force close snapshot server after unexpected shutdown error")
+				}
 			}
 		} else {
 			logx.As().Debug().Msg("Snapshot server shut down successfully")
