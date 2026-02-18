@@ -743,3 +743,322 @@ func TestSniffer_Start_EarlyFailureCleanup(t *testing.T) {
 	assert.Nil(t, sniffer.cancel, "Context cancel function should be cleaned up")
 	assert.Nil(t, sniffer.ctx, "Context should be cleaned up")
 }
+
+// TestSniffer_Start_SnapshotPortAlreadyInUse verifies that Start() fails when snapshot port is already in use
+func TestSniffer_Start_SnapshotPortAlreadyInUse(t *testing.T) {
+	// Reserve a port by keeping a listener open
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err, "Should be able to reserve a port")
+	defer listener.Close()
+
+	reservedPort := listener.Addr().(*net.TCPAddr).Port
+
+	config := ProfilingConfig{
+		Enabled:           true,
+		Interval:          "100ms",
+		Directory:         t.TempDir(),
+		ServerHost:        "127.0.0.1",
+		ServerPort:        reservedPort, // Use the already-in-use port
+		EnablePprofServer: false,
+		FileLogging:       false,
+		MaxSize:           1,
+	}
+
+	sniffer := New(config)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	// Start should fail because port is already in use
+	err = sniffer.Start(ctx)
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to bind snapshot server")
+
+	// Verify resources are cleaned up
+	assert.Nil(t, sniffer.cancel, "Context cancel function should be cleaned up")
+	assert.Nil(t, sniffer.ctx, "Context should be cleaned up")
+
+	sniffer.mu.Lock()
+	pprofServer := sniffer.pprofServer
+	sniffer.mu.Unlock()
+	assert.Nil(t, pprofServer, "pprofServer should be nil after cleanup")
+}
+
+// TestSniffer_Start_PprofPortAlreadyInUse verifies that Start() fails when pprof port is already in use
+func TestSniffer_Start_PprofPortAlreadyInUse(t *testing.T) {
+	// Reserve two ports - one for snapshot (will succeed) and one for pprof (will be blocked)
+	snapshotListener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err, "Should be able to reserve snapshot port")
+	defer snapshotListener.Close()
+	snapshotPort := snapshotListener.Addr().(*net.TCPAddr).Port
+	snapshotListener.Close() // Release for sniffer to use
+
+	pprofListener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err, "Should be able to reserve pprof port")
+	defer pprofListener.Close()
+	pprofPort := pprofListener.Addr().(*net.TCPAddr).Port
+	// Keep this listener open to block the port
+
+	config := ProfilingConfig{
+		Enabled:           true,
+		Interval:          "100ms",
+		Directory:         t.TempDir(),
+		ServerHost:        "127.0.0.1",
+		ServerPort:        snapshotPort,
+		EnablePprofServer: true,
+		PprofPort:         pprofPort, // Use the already-in-use port
+		FileLogging:       false,
+		MaxSize:           1,
+	}
+
+	sniffer := New(config)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	// Start should fail because pprof port is already in use
+	err = sniffer.Start(ctx)
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to bind pprof server")
+
+	// Verify resources are cleaned up (including snapshot server that started successfully)
+	assert.Nil(t, sniffer.cancel, "Context cancel function should be cleaned up")
+
+	sniffer.mu.Lock()
+	pprofServer := sniffer.pprofServer
+	sniffer.mu.Unlock()
+	assert.Nil(t, pprofServer, "pprofServer should be nil after cleanup")
+
+	// Verify snapshot port is also released (since Start() calls Stop() on failure)
+	testListener, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", snapshotPort))
+	if err == nil {
+		testListener.Close()
+	}
+	assert.NoError(t, err, "Snapshot server port should be released after cleanup")
+}
+
+// TestSniffer_VerifyPortsReleased_Success verifies that verifyPortsReleased succeeds when ports are released
+func TestSniffer_VerifyPortsReleased_Success(t *testing.T) {
+	// Get free ports
+	snapshotListener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	snapshotPort := snapshotListener.Addr().(*net.TCPAddr).Port
+	snapshotListener.Close() // Release immediately
+
+	pprofListener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	pprofPort := pprofListener.Addr().(*net.TCPAddr).Port
+	pprofListener.Close() // Release immediately
+
+	config := ProfilingConfig{
+		Enabled:           true,
+		Interval:          "100ms",
+		Directory:         t.TempDir(),
+		ServerHost:        "127.0.0.1",
+		ServerPort:        snapshotPort,
+		EnablePprofServer: true,
+		PprofPort:         pprofPort,
+		FileLogging:       false,
+		MaxSize:           1,
+	}
+
+	sniffer := New(config)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	err = sniffer.Start(ctx)
+	require.NoError(t, err)
+
+	// Stop and verify ports are released
+	start := time.Now()
+	sniffer.Stop()
+	elapsed := time.Since(start)
+
+	// verifyPortsReleased should complete quickly since ports are released properly
+	assert.Less(t, elapsed, 1*time.Second, "Port verification should complete quickly when ports are released")
+
+	// Verify ports are actually available
+	testListener1, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", snapshotPort))
+	if err == nil {
+		testListener1.Close()
+	}
+	assert.NoError(t, err, "Snapshot port should be available after Stop()")
+
+	testListener2, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", pprofPort))
+	if err == nil {
+		testListener2.Close()
+	}
+	assert.NoError(t, err, "Pprof port should be available after Stop()")
+}
+
+// TestSniffer_VerifyPortsReleased_WithTimeout verifies warning is logged when ports aren't released quickly
+func TestSniffer_VerifyPortsReleased_WithTimeout(t *testing.T) {
+	// This test simulates a scenario where ports may not be released immediately
+	// We'll test the verifyPortsReleased method directly with held ports
+
+	snapshotListener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	snapshotPort := snapshotListener.Addr().(*net.TCPAddr).Port
+	defer snapshotListener.Close()
+
+	pprofListener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	pprofPort := pprofListener.Addr().(*net.TCPAddr).Port
+	defer pprofListener.Close()
+
+	config := ProfilingConfig{
+		ServerHost:        "127.0.0.1",
+		ServerPort:        snapshotPort,
+		EnablePprofServer: true,
+		PprofPort:         pprofPort,
+	}
+
+	sniffer := New(config)
+
+	// Call verifyPortsReleased with ports that are currently in use
+	// This should timeout and log a warning (we can't easily capture the log in test,
+	// but we can verify it doesn't hang indefinitely)
+	maxWait := 2 * time.Second
+	start := time.Now()
+	sniffer.verifyPortsReleased(snapshotPort, pprofPort, "127.0.0.1", true, maxWait)
+	elapsed := time.Since(start)
+
+	// Should timeout after maxWait duration
+	assert.GreaterOrEqual(t, elapsed, maxWait, "Should wait for maxWait duration")
+	assert.Less(t, elapsed, 3*time.Second, "Should not wait significantly longer than maxWait")
+}
+
+// TestSniffer_VerifyPortsReleased_EmptyServerHost verifies early return when serverHost is empty
+func TestSniffer_VerifyPortsReleased_EmptyServerHost(t *testing.T) {
+	config := ProfilingConfig{
+		ServerHost: "", // Empty host
+		ServerPort: 8080,
+	}
+
+	sniffer := New(config)
+
+	// Should return immediately without checking ports
+	start := time.Now()
+	sniffer.verifyPortsReleased(8080, 8081, "", false, 1*time.Second)
+	elapsed := time.Since(start)
+
+	assert.Less(t, elapsed, 100*time.Millisecond, "Should return immediately with empty serverHost")
+}
+
+// TestSniffer_VerifyPortsReleased_NoPorts verifies early return when no ports need checking
+func TestSniffer_VerifyPortsReleased_NoPorts(t *testing.T) {
+	config := ProfilingConfig{
+		ServerHost:        "127.0.0.1",
+		ServerPort:        0, // Invalid port
+		EnablePprofServer: false,
+		PprofPort:         0,
+	}
+
+	sniffer := New(config)
+
+	// Should return immediately since no valid ports to check
+	start := time.Now()
+	sniffer.verifyPortsReleased(0, 0, "127.0.0.1", false, 1*time.Second)
+	elapsed := time.Since(start)
+
+	assert.Less(t, elapsed, 100*time.Millisecond, "Should return immediately with no ports to check")
+}
+
+// TestSniffer_VerifyPortsReleased_OnlySnapshotPort verifies checking only snapshot port
+func TestSniffer_VerifyPortsReleased_OnlySnapshotPort(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	port := listener.Addr().(*net.TCPAddr).Port
+	listener.Close() // Release immediately
+
+	config := ProfilingConfig{
+		ServerHost:        "127.0.0.1",
+		ServerPort:        port,
+		EnablePprofServer: false, // Disable pprof
+	}
+
+	sniffer := New(config)
+
+	// Should only check snapshot port
+	start := time.Now()
+	sniffer.verifyPortsReleased(port, 0, "127.0.0.1", false, 1*time.Second)
+	elapsed := time.Since(start)
+
+	// Should complete quickly since port is available
+	assert.Less(t, elapsed, 500*time.Millisecond, "Should complete quickly when checking only snapshot port")
+}
+
+// TestSniffer_VerifyPortsReleased_OnlyPprofPort verifies checking only pprof port
+func TestSniffer_VerifyPortsReleased_OnlyPprofPort(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	port := listener.Addr().(*net.TCPAddr).Port
+	listener.Close() // Release immediately
+
+	config := ProfilingConfig{
+		ServerHost:        "127.0.0.1",
+		ServerPort:        0, // Invalid snapshot port
+		EnablePprofServer: true,
+		PprofPort:         port,
+	}
+
+	sniffer := New(config)
+
+	// Should only check pprof port
+	start := time.Now()
+	sniffer.verifyPortsReleased(0, port, "127.0.0.1", true, 1*time.Second)
+	elapsed := time.Since(start)
+
+	// Should complete quickly since port is available
+	assert.Less(t, elapsed, 500*time.Millisecond, "Should complete quickly when checking only pprof port")
+}
+
+// TestSniffer_HotReload_PortsReleasedProperly verifies ports are released during hot reload
+func TestSniffer_HotReload_PortsReleasedProperly(t *testing.T) {
+	// Get free ports for initial configuration
+	snapshotListener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	snapshotPort := snapshotListener.Addr().(*net.TCPAddr).Port
+	snapshotListener.Close()
+
+	pprofListener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	pprofPort := pprofListener.Addr().(*net.TCPAddr).Port
+	pprofListener.Close()
+
+	config := ProfilingConfig{
+		Enabled:           true,
+		Interval:          "100ms",
+		Directory:         t.TempDir(),
+		ServerHost:        "127.0.0.1",
+		ServerPort:        snapshotPort,
+		EnablePprofServer: true,
+		PprofPort:         pprofPort,
+		FileLogging:       false,
+		MaxSize:           1,
+	}
+
+	sniffer1 := New(config)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// Start first sniffer
+	err = sniffer1.Start(ctx)
+	require.NoError(t, err)
+
+	// Wait for servers to start
+	time.Sleep(200 * time.Millisecond)
+
+	// Simulate hot reload: stop first sniffer and verify ports are released
+	sniffer1.Stop()
+
+	// Immediately try to start a new sniffer with same ports (simulating hot reload)
+	// This should work because Stop() ensures ports are released
+	config2 := config // Copy config
+	config2.Directory = t.TempDir()
+	sniffer2 := New(config2)
+
+	err = sniffer2.Start(ctx)
+	assert.NoError(t, err, "Should be able to start new sniffer with same ports after Stop()")
+
+	// Clean up
+	sniffer2.Stop()
+}
