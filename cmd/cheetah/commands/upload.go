@@ -399,7 +399,9 @@ func sleepWithContext(ctx context.Context, duration time.Duration) bool {
 }
 
 func (uc *uploadController) startProfiler(ctx context.Context, profiling *sniff.ProfilingConfig, logger *zerolog.Logger) {
-	// stop existing profiler if running
+	// stop existing profiler if running and wait for it to fully release resources
+	// This is critical for hot reload - we must wait for ports to be released
+	// before attempting to start a new profiler instance
 	uc.stopProfiler(logger)
 
 	// start profiling with new configuration if enabled
@@ -421,8 +423,8 @@ func (uc *uploadController) startProfiler(ctx context.Context, profiling *sniff.
 				break
 			}
 
-			// Failed attempt - clean up any partial state from the failed sniffer
-			sniffer.Stop() // Clean up any partially-started components
+			// Failed attempt - Start() already called Stop() internally on failure,
+			// so no need to call it again. Just log and retry.
 
 			logger.Warn().
 				Err(err).

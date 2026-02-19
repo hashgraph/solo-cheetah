@@ -155,6 +155,16 @@ func (s *Sniffer) Start(ctx context.Context) error {
 }
 
 func (s *Sniffer) Stop() {
+	// Check if already stopped to make Stop() idempotent
+	// If cancel is nil, we've already stopped
+	s.mu.Lock()
+	if s.cancel == nil {
+		s.mu.Unlock()
+		logx.As().Debug().Msg("Sniffer already stopped, skipping")
+		return
+	}
+	s.mu.Unlock()
+
 	// Store all needed values before clearing state to avoid race conditions
 	s.mu.Lock()
 	snapshotPort := s.actualSnapshotPort // Use actual bound port, not config port
@@ -186,7 +196,16 @@ func (s *Sniffer) Stop() {
 	// Verify that ports are actually released before returning
 	// This ensures reliable hot reloads and prevents "address already in use" errors
 	// The verification loop will retry with 100ms intervals up to the configured timeout
-	s.verifyPortsReleased(snapshotPort, pprofPort, serverHost, enablePprof, timeout)
+	if snapshotPort > 0 || pprofPort > 0 {
+		logx.As().Debug().
+			Int("snapshot_port", snapshotPort).
+			Int("pprof_port", pprofPort).
+			Dur("timeout", timeout).
+			Msg("Verifying ports are released before completing shutdown...")
+		s.verifyPortsReleased(snapshotPort, pprofPort, serverHost, enablePprof, timeout)
+	} else {
+		logx.As().Debug().Msg("No ports to verify (sniffer never acquired resources)")
+	}
 
 	// Clear state after shutdown is complete
 	s.mu.Lock()
