@@ -29,8 +29,10 @@ type Sniffer struct {
 	shutdownWg         sync.WaitGroup // Coordinate shutdown of all components
 	actualSnapshotPort int            // Actual port bound (may differ from config if using port 0)
 	actualPprofPort    int            // Actual port bound (may differ from config if using port 0)
+	stopped            bool           // Tracks if Stop() has been called
 }
 
+// New creates a new Sniffer instance.
 func New(opts ProfilingConfig) *Sniffer {
 	return &Sniffer{
 		opts:             &opts,
@@ -38,10 +40,41 @@ func New(opts ProfilingConfig) *Sniffer {
 	}
 }
 
+// Start initializes and starts the profiling sniffer.
+// This method starts HTTP servers for snapshot and pprof endpoints (if enabled),
+// and begins capturing runtime statistics at the configured interval.
+//
+// Sniffer can be started and stopped multiple times - Stop() clears all resources,
+// and Start() reinitializes them.
+//
+// Returns an error if:
+//   - ctx is nil
+//   - ports are already in use
+//   - directory creation fails
+//   - interval parsing fails
 func (s *Sniffer) Start(ctx context.Context) error {
 	if ctx == nil {
 		return fmt.Errorf("sniffer context is nil")
 	}
+
+	// Protect against concurrent Start() calls and check if already running
+	s.mu.Lock()
+	if s.cancel != nil && !s.stopped {
+		// Already started and not stopped; prevent concurrent Start
+		s.mu.Unlock()
+		return fmt.Errorf("sniffer already started")
+	}
+
+	// Reset stopped flag - allow restart after Stop()
+	s.stopped = false
+
+	now := time.Now()
+	if s.nextRotationHour == nil {
+		nextRotation := now.Truncate(time.Hour).Add(time.Hour)
+		s.nextRotationHour = &nextRotation
+	}
+
+	s.mu.Unlock()
 
 	if !s.opts.Enabled {
 		logx.As().Debug().Msg("Profiling is disabled")
@@ -63,12 +96,6 @@ func (s *Sniffer) Start(ctx context.Context) error {
 	// create a new context from the parent context with cancel to manage the lifecycle of the sniffer components
 	// if parent context is canceled, the sniffer will stop all its components
 	s.ctx, s.cancel = context.WithCancel(ctx)
-
-	now := time.Now()
-	if s.nextRotationHour == nil {
-		nextRotation := now.Truncate(time.Hour).Add(time.Hour)
-		s.nextRotationHour = &nextRotation
-	}
 
 	if err := s.startSnapshotServer(); err != nil {
 		// Clean up context since we failed before starting any components
@@ -99,11 +126,22 @@ func (s *Sniffer) Start(ctx context.Context) error {
 		server := s.pprofServer // Get reference while holding lock
 		s.mu.Unlock()
 
+		logx.As().Info().
+			Int("configured_port", s.opts.PprofPort).
+			Int("actual_port", s.actualPprofPort).
+			Str("address", listener.Addr().String()).
+			Msg("Pprof server bound to port")
+
 		// Track pprof server goroutines for shutdown coordination
 		s.shutdownWg.Add(1)
+		// Capture port for logging (avoids race if actualPprofPort is modified externally)
+		pprofPort := s.actualPprofPort
 		go func() {
 			defer s.shutdownWg.Done()
-			logx.As().Info().Msg(fmt.Sprintf("Starting pprof server on %s", pprofAddr))
+			logx.As().Info().
+				Int("actual_port", pprofPort).
+				Str("address", listener.Addr().String()).
+				Msg("Starting pprof server")
 			// Use Serve() with pre-opened listener to avoid race condition
 			if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				logx.As().Error().Err(err).Msg("pprof server failed")
@@ -155,12 +193,23 @@ func (s *Sniffer) Start(ctx context.Context) error {
 }
 
 func (s *Sniffer) Stop() {
-	// Store all needed values before clearing state to avoid race conditions
+	// Check if already stopped (idempotent)
 	s.mu.Lock()
-	snapshotPort := s.actualSnapshotPort // Use actual bound port, not config port
-	pprofPort := s.actualPprofPort       // Use actual bound port, not config port
-	s.mu.Unlock()
+	if s.stopped {
+		s.mu.Unlock()
+		logx.As().Debug().Msg("Sniffer already stopped, skipping")
+		return
+	}
 
+	// Mark as stopped immediately to prevent concurrent Stop() calls
+	s.stopped = true
+
+	// Read all state and copy to locals
+	cancel := s.cancel
+	snapshotPort := s.actualSnapshotPort
+	pprofPort := s.actualPprofPort
+
+	// Read config values
 	var serverHost string
 	var enablePprof bool
 	var timeout time.Duration
@@ -170,31 +219,47 @@ func (s *Sniffer) Stop() {
 		timeout = s.opts.PortReleaseTimeout
 	}
 
-	// Default to 30 seconds if not configured
+	// Clear state to allow restart
+	// Note: We don't clear s.ctx because goroutines still need ctx.Done()
+	s.cancel = nil
+	s.pprofServer = nil
+	s.mu.Unlock()
+
+	// Early return if sniffer was never started
+	if cancel == nil {
+		logx.As().Debug().Msg("Sniffer never started, skipping shutdown")
+		return
+	}
+
+	// Default timeout
 	if timeout == 0 {
-		timeout = 30 * time.Second // Default: generous timeout for production reliability
+		timeout = 5 * time.Second
 	}
 
-	// Cancel the context to signal all components to stop
-	if s.cancel != nil {
-		s.cancel()
-	}
-
-	// Wait for all components to finish shutdown
+	// Cancel context and wait for goroutines
+	cancel()
 	s.shutdownWg.Wait()
 
 	// Verify that ports are actually released before returning
 	// This ensures reliable hot reloads and prevents "address already in use" errors
 	// The verification loop will retry with 100ms intervals up to the configured timeout
-	s.verifyPortsReleased(snapshotPort, pprofPort, serverHost, enablePprof, timeout)
+	if snapshotPort > 0 || pprofPort > 0 {
+		logx.As().Debug().
+			Int("snapshot_port", snapshotPort).
+			Int("pprof_port", pprofPort).
+			Dur("timeout", timeout).
+			Msg("Verifying ports are released before completing shutdown...")
+		s.verifyPortsReleased(snapshotPort, pprofPort, serverHost, enablePprof, timeout)
+	} else {
+		logx.As().Debug().Msg("No ports to verify (sniffer never acquired resources)")
+	}
 
-	// Clear state after shutdown is complete
+	// Final state clear after verifying shutdown
 	s.mu.Lock()
-	s.pprofServer = nil
-	s.cancel = nil
-	s.ctx = nil
 	s.actualSnapshotPort = 0
 	s.actualPprofPort = 0
+	s.nextRotationHour = nil // Clear rotation state to start fresh on next Start()
+	s.lastSnapshot = nil     // Clear last snapshot as well
 	s.mu.Unlock()
 
 	logx.As().Debug().Msg("Sniffer shutdown completed")
@@ -307,11 +372,22 @@ func (s *Sniffer) startSnapshotServer() error {
 	s.actualSnapshotPort = listener.Addr().(*net.TCPAddr).Port
 	s.mu.Unlock()
 
+	logx.As().Info().
+		Int("configured_port", s.opts.ServerPort).
+		Int("actual_port", s.actualSnapshotPort).
+		Str("address", listener.Addr().String()).
+		Msg("Snapshot server bound to port")
+
 	// Track snapshot server goroutines for shutdown coordination
 	s.shutdownWg.Add(1)
+	// Capture port for logging (avoids race if actualSnapshotPort is modified externally)
+	snapshotPort := s.actualSnapshotPort
 	go func() {
 		defer s.shutdownWg.Done()
-		logx.As().Info().Msg(fmt.Sprintf("Starting snapshot server on %s", serverURL))
+		logx.As().Info().
+			Int("actual_port", snapshotPort).
+			Str("address", listener.Addr().String()).
+			Msg("Starting snapshot server")
 		// Use Serve() with pre-opened listener to avoid race condition
 		if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 			logx.As().Error().Err(err).Msg("snapshot server failed")
@@ -387,6 +463,7 @@ func (s *Sniffer) startCapturingStats() error {
 			}
 		}()
 
+		l := logx.As()
 		for {
 			select {
 			case <-s.ctx.Done():
@@ -408,7 +485,7 @@ func (s *Sniffer) startCapturingStats() error {
 					}
 				}
 
-				logx.As().Info().
+				l.Debug().
 					Uint64("Alloc(MiB)", memStats.AllocMiB).
 					Uint64("HeapAlloc(MiB)", memStats.HeapAllocMiB).
 					Uint64("HeapSys(MiB)", memStats.HeapSysMiB).
@@ -439,7 +516,12 @@ func (s *Sniffer) rotateFileIfNeeded(f *os.File, encoder *json.Encoder, filePath
 		return s.createNewFile(filePath)
 	}
 
-	if now.After(*s.nextRotationHour) {
+	// Check if rotation is needed (protected by mutex)
+	s.mu.Lock()
+	needsRotation := s.nextRotationHour != nil && now.After(*s.nextRotationHour)
+	s.mu.Unlock()
+
+	if needsRotation {
 		if err := f.Close(); err != nil {
 			return nil, nil, fmt.Errorf("failed to close current file: %w", err)
 		}
@@ -472,7 +554,10 @@ func (s *Sniffer) createNewFile(filePath string) (*os.File, *json.Encoder, error
 	}
 
 	nextRotation := time.Now().Truncate(time.Hour).Add(time.Hour)
+
+	s.mu.Lock()
 	s.nextRotationHour = &nextRotation
+	s.mu.Unlock()
 
 	return f, json.NewEncoder(f), nil
 }

@@ -391,28 +391,33 @@ func sleepWithContext(ctx context.Context, duration time.Duration) bool {
 	defer timer.Stop()
 
 	select {
-	case <-ctx.Done():
-		return false // Cancelled
 	case <-timer.C:
-		return true // Completed
+		return true // completed normally
+	case <-ctx.Done():
+		return false // context cancelled
 	}
 }
 
 func (uc *uploadController) startProfiler(ctx context.Context, profiling *sniff.ProfilingConfig, logger *zerolog.Logger) {
-	// stop existing profiler if running
+	// stop existing profiler if running and wait for it to fully release resources
+	// This is critical for hot reload - we must wait for ports to be released
+	// before attempting to start a new profiler instance
+	// Note: stopProfiler() is synchronous and can take up to 30s (port release timeout)
 	uc.stopProfiler(logger)
 
 	// start profiling with new configuration if enabled
 	if profiling != nil && profiling.Enabled {
+		// Create a single Sniffer instance and retry starting it
+		// Sniffer is now reusable - Stop() clears resources, Start() reinitializes
+		sniffer := sniff.New(*profiling)
+
 		// Retry profiling start with context-aware backoff
-		maxRetries := 3
-		retryDelay := 200 * time.Millisecond
+		// Retries handle edge cases like brief OS-level delays in port release
+		maxRetries := 2
+		retryDelay := 1 * time.Second
 		var err error
 
 		for attempt := 1; attempt <= maxRetries; attempt++ {
-			// Create fresh sniffer instance for each attempt to avoid non-idempotent Start() issues
-			sniffer := sniff.New(*profiling)
-
 			err = sniffer.Start(ctx)
 			if err == nil {
 				// Success - assign to controller and exit
@@ -421,13 +426,16 @@ func (uc *uploadController) startProfiler(ctx context.Context, profiling *sniff.
 				break
 			}
 
-			// Failed attempt - clean up any partial state from the failed sniffer
-			sniffer.Stop() // Clean up any partially-started components
+			// Failed attempt - Start() already called Stop() internally on failure,
+			// clearing resources and waiting for all goroutines to finish.
+			// The WaitGroup in Stop() ensures complete cleanup before retry.
+			// We can safely retry with the same instance.
 
 			logger.Warn().
 				Err(err).
 				Int("attempt", attempt).
 				Int("maxRetries", maxRetries).
+				Dur("next_retry_delay", retryDelay).
 				Msg("Failed to start profiler, retrying...")
 
 			if attempt < maxRetries {
@@ -435,7 +443,7 @@ func (uc *uploadController) startProfiler(ctx context.Context, profiling *sniff.
 					logger.Info().Msg("Context cancelled during profiler retry backoff")
 					return
 				}
-				retryDelay *= 2
+				retryDelay *= 2 // 1s → 2s (total retry window: ~3s)
 			}
 		}
 
@@ -451,9 +459,12 @@ func (uc *uploadController) startProfiler(ctx context.Context, profiling *sniff.
 // stopProfiler stops the current profiler instance if running
 func (uc *uploadController) stopProfiler(logger *zerolog.Logger) {
 	if uc.profiler != nil {
-		logger.Info().Msg("Stopping profiler...")
-		uc.profiler.Stop() // fully synchronous - no need to sleep
+		logger.Info().Msg("Stopping existing profiler and waiting for ports to be released...")
+		uc.profiler.Stop() // fully synchronous - waits for port release (up to the 5s default or configured timeout)
 		uc.profiler = nil
+		logger.Info().Msg("Existing profiler stopped and ports released")
+	} else {
+		logger.Debug().Msg("No existing profiler to stop")
 	}
 }
 

@@ -262,6 +262,77 @@ func TestSniffer_Stop_BeforeStart(t *testing.T) {
 	})
 }
 
+func TestSniffer_CanRestartAfterStop(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	config := ProfilingConfig{
+		Enabled:            true,
+		Interval:           "100ms",
+		Directory:          tmpDir,
+		ServerHost:         "127.0.0.1",
+		ServerPort:         0,
+		EnablePprofServer:  false,
+		FileLogging:        false,
+		MaxSize:            1,
+		PortReleaseTimeout: testPortReleaseTimeout,
+	}
+
+	sniffer := New(config)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	// First Start() should succeed
+	err := sniffer.Start(ctx)
+	assert.NoError(t, err)
+
+	// Stop the sniffer
+	sniffer.Stop()
+
+	// Second Start() should also succeed - Sniffer is reusable!
+	err = sniffer.Start(ctx)
+	assert.NoError(t, err, "Sniffer should be reusable after Stop()")
+
+	// Clean up
+	sniffer.Stop()
+}
+
+func TestSniffer_PreventsConcurrentStart(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	config := ProfilingConfig{
+		Enabled:            true,
+		Interval:           "100ms",
+		Directory:          tmpDir,
+		ServerHost:         "127.0.0.1",
+		ServerPort:         0, // Use ephemeral port
+		EnablePprofServer:  false,
+		FileLogging:        false,
+		MaxSize:            1,
+		PortReleaseTimeout: testPortReleaseTimeout,
+	}
+
+	sniffer := New(config)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	// First Start() should succeed
+	err := sniffer.Start(ctx)
+	require.NoError(t, err, "First Start() should succeed")
+
+	// Second concurrent Start() should fail
+	err = sniffer.Start(ctx)
+	assert.Error(t, err, "Concurrent Start() should be prevented")
+	assert.Contains(t, err.Error(), "already started", "Error should indicate sniffer is already running")
+
+	// After Stop(), Start() should work again
+	sniffer.Stop()
+	err = sniffer.Start(ctx)
+	assert.NoError(t, err, "Start() should work after Stop()")
+
+	// Clean up
+	sniffer.Stop()
+}
+
 func TestSniffer_MultipleInstances(t *testing.T) {
 	tmpDir1 := t.TempDir()
 	tmpDir2 := t.TempDir()
@@ -760,9 +831,8 @@ func TestSniffer_Start_EarlyFailureCleanup(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to create output directory")
 
-	// Verify that context and cancel are properly cleaned up after early failure
+	// Verify that cancel is properly cleaned up after early failure
 	assert.Nil(t, sniffer.cancel, "Context cancel function should be cleaned up")
-	assert.Nil(t, sniffer.ctx, "Context should be cleaned up")
 }
 
 // TestSniffer_Start_SnapshotPortAlreadyInUse verifies that Start() fails when snapshot port is already in use
@@ -797,7 +867,6 @@ func TestSniffer_Start_SnapshotPortAlreadyInUse(t *testing.T) {
 
 	// Verify resources are cleaned up
 	assert.Nil(t, sniffer.cancel, "Context cancel function should be cleaned up")
-	assert.Nil(t, sniffer.ctx, "Context should be cleaned up")
 
 	sniffer.mu.Lock()
 	pprofServer := sniffer.pprofServer
