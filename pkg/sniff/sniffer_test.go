@@ -17,6 +17,12 @@ import (
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 )
 
+const (
+	// testPortReleaseTimeout is the timeout used in tests for port release verification.
+	// Set to 5s for fast test feedback. Production uses 30s default for reliability.
+	testPortReleaseTimeout = 5 * time.Second
+)
+
 func TestMain(m *testing.M) {
 	// Initialize logger once for all tests
 	err := logx.Initialize(logx.LoggingConfig{
@@ -34,15 +40,16 @@ func TestMain(m *testing.M) {
 
 func TestSniffer_New(t *testing.T) {
 	config := ProfilingConfig{
-		Enabled:           true,
-		Interval:          "1s",
-		Directory:         "/tmp/test",
-		ServerHost:        "localhost",
-		ServerPort:        8080,
-		EnablePprofServer: true,
-		PprofPort:         8081,
-		FileLogging:       false,
-		MaxSize:           100,
+		Enabled:            true,
+		Interval:           "1s",
+		Directory:          "/tmp/test",
+		ServerHost:         "localhost",
+		ServerPort:         8080,
+		EnablePprofServer:  true,
+		PprofPort:          8081,
+		FileLogging:        false,
+		MaxSize:            100,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -58,7 +65,8 @@ func TestSniffer_New(t *testing.T) {
 
 func TestSniffer_Start_Disabled(t *testing.T) {
 	config := ProfilingConfig{
-		Enabled: false,
+		Enabled:            false,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -73,7 +81,8 @@ func TestSniffer_Start_Disabled(t *testing.T) {
 
 func TestSniffer_Start_NilContext(t *testing.T) {
 	config := ProfilingConfig{
-		Enabled: true,
+		Enabled:            true,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -88,14 +97,15 @@ func TestSniffer_Start_Enabled(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	config := ProfilingConfig{
-		Enabled:           true,
-		Interval:          "100ms",
-		Directory:         tmpDir,
-		ServerHost:        "127.0.0.1",
-		ServerPort:        0,     // Use random port to avoid conflicts
-		EnablePprofServer: false, // Disable to avoid port conflicts in tests
-		FileLogging:       false, // Disable file logging for this test
-		MaxSize:           1,
+		Enabled:            true,
+		Interval:           "100ms",
+		Directory:          tmpDir,
+		ServerHost:         "127.0.0.1",
+		ServerPort:         0,     // Use random port to avoid conflicts
+		EnablePprofServer:  false, // Disable to avoid port conflicts in tests
+		FileLogging:        false, // Disable file logging for this test
+		MaxSize:            1,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -116,14 +126,15 @@ func TestSniffer_Start_WithFileLogging(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	config := ProfilingConfig{
-		Enabled:           true,
-		Interval:          "50ms",
-		Directory:         tmpDir,
-		ServerHost:        "127.0.0.1",
-		ServerPort:        0, // Use random port
-		EnablePprofServer: false,
-		FileLogging:       true,
-		MaxSize:           1,
+		Enabled:            true,
+		Interval:           "50ms",
+		Directory:          tmpDir,
+		ServerHost:         "127.0.0.1",
+		ServerPort:         0, // Use random port
+		EnablePprofServer:  false,
+		FileLogging:        true,
+		MaxSize:            1,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -177,14 +188,15 @@ func TestSniffer_Start_WithSnapshotServer(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	config := ProfilingConfig{
-		Enabled:           true,
-		Interval:          "50ms",
-		Directory:         tmpDir,
-		ServerHost:        "127.0.0.1",
-		ServerPort:        0, // Use random port
-		EnablePprofServer: false,
-		FileLogging:       true,
-		MaxSize:           1,
+		Enabled:            true,
+		Interval:           "50ms",
+		Directory:          tmpDir,
+		ServerHost:         "127.0.0.1",
+		ServerPort:         0, // Use random port
+		EnablePprofServer:  false,
+		FileLogging:        true,
+		MaxSize:            1,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -210,14 +222,15 @@ func TestSniffer_Start_WithSnapshotServer(t *testing.T) {
 
 func TestSniffer_Stop_Multiple(t *testing.T) {
 	config := ProfilingConfig{
-		Enabled:           true,
-		Interval:          "100ms",
-		Directory:         t.TempDir(),
-		ServerHost:        "127.0.0.1",
-		ServerPort:        0,
-		EnablePprofServer: false,
-		FileLogging:       false,
-		MaxSize:           1,
+		Enabled:            true,
+		Interval:           "100ms",
+		Directory:          t.TempDir(),
+		ServerHost:         "127.0.0.1",
+		ServerPort:         0,
+		EnablePprofServer:  false,
+		FileLogging:        false,
+		MaxSize:            1,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -237,7 +250,8 @@ func TestSniffer_Stop_Multiple(t *testing.T) {
 
 func TestSniffer_Stop_BeforeStart(t *testing.T) {
 	config := ProfilingConfig{
-		Enabled: true,
+		Enabled:            true,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -299,14 +313,15 @@ func TestSniffer_MultipleInstances(t *testing.T) {
 
 func TestSniffer_ConcurrentAccess(t *testing.T) {
 	config := ProfilingConfig{
-		Enabled:           true,
-		Interval:          "10ms",
-		Directory:         t.TempDir(),
-		ServerHost:        "127.0.0.1",
-		ServerPort:        0,
-		EnablePprofServer: false,
-		FileLogging:       true,
-		MaxSize:           1,
+		Enabled:            true,
+		Interval:           "10ms",
+		Directory:          t.TempDir(),
+		ServerHost:         "127.0.0.1",
+		ServerPort:         0,
+		EnablePprofServer:  false,
+		FileLogging:        true,
+		MaxSize:            1,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -346,14 +361,15 @@ func TestSniffer_ConcurrentAccess(t *testing.T) {
 
 func TestSniffer_InvalidInterval(t *testing.T) {
 	config := ProfilingConfig{
-		Enabled:           true,
-		Interval:          "invalid-duration",
-		Directory:         t.TempDir(),
-		ServerHost:        "127.0.0.1",
-		ServerPort:        0,
-		EnablePprofServer: false,
-		FileLogging:       false,
-		MaxSize:           1,
+		Enabled:            true,
+		Interval:           "invalid-duration",
+		Directory:          t.TempDir(),
+		ServerHost:         "127.0.0.1",
+		ServerPort:         0,
+		EnablePprofServer:  false,
+		FileLogging:        false,
+		MaxSize:            1,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -370,14 +386,15 @@ func TestSniffer_DirectoryCreation(t *testing.T) {
 	nonExistentDir := filepath.Join(tmpDir, "subdir", "deep", "path")
 
 	config := ProfilingConfig{
-		Enabled:           true,
-		Interval:          "100ms",
-		Directory:         nonExistentDir,
-		ServerHost:        "127.0.0.1",
-		ServerPort:        0,
-		EnablePprofServer: false,
-		FileLogging:       false,
-		MaxSize:           1,
+		Enabled:            true,
+		Interval:           "100ms",
+		Directory:          nonExistentDir,
+		ServerHost:         "127.0.0.1",
+		ServerPort:         0,
+		EnablePprofServer:  false,
+		FileLogging:        false,
+		MaxSize:            1,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -436,15 +453,16 @@ func TestSniffer_ResourceCleanup(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	config := ProfilingConfig{
-		Enabled:           true,
-		Interval:          "50ms",
-		Directory:         tmpDir,
-		ServerHost:        "127.0.0.1",
-		ServerPort:        0, // Use ephemeral port
-		EnablePprofServer: true,
-		PprofPort:         0, // Use ephemeral port
-		FileLogging:       true,
-		MaxSize:           1,
+		Enabled:            true,
+		Interval:           "50ms",
+		Directory:          tmpDir,
+		ServerHost:         "127.0.0.1",
+		ServerPort:         0, // Use ephemeral port
+		EnablePprofServer:  true,
+		PprofPort:          0, // Use ephemeral port
+		FileLogging:        true,
+		MaxSize:            1,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -582,15 +600,16 @@ func TestSniffer_SynchronousShutdown(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	config := ProfilingConfig{
-		Enabled:           true,
-		Interval:          "50ms",
-		Directory:         tmpDir,
-		ServerHost:        "127.0.0.1",
-		ServerPort:        0, // Use ephemeral port
-		EnablePprofServer: true,
-		PprofPort:         0, // Use ephemeral port
-		FileLogging:       true,
-		MaxSize:           1,
+		Enabled:            true,
+		Interval:           "50ms",
+		Directory:          tmpDir,
+		ServerHost:         "127.0.0.1",
+		ServerPort:         0, // Use ephemeral port
+		EnablePprofServer:  true,
+		PprofPort:          0, // Use ephemeral port
+		FileLogging:        true,
+		MaxSize:            1,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -646,15 +665,16 @@ func TestSniffer_Start_PartialFailureCleanup(t *testing.T) {
 	pprofListener.Close()
 
 	config := ProfilingConfig{
-		Enabled:           true,
-		Interval:          "invalid-duration", // This will cause startCapturingStats() to fail
-		Directory:         t.TempDir(),
-		ServerHost:        "127.0.0.1",
-		ServerPort:        snapshotPort, // Use reserved port
-		EnablePprofServer: true,
-		PprofPort:         pprofPort, // Use reserved port
-		FileLogging:       false,
-		MaxSize:           1,
+		Enabled:            true,
+		Interval:           "invalid-duration", // This will cause startCapturingStats() to fail
+		Directory:          t.TempDir(),
+		ServerHost:         "127.0.0.1",
+		ServerPort:         snapshotPort, // Use reserved port
+		EnablePprofServer:  true,
+		PprofPort:          pprofPort, // Use reserved port
+		FileLogging:        false,
+		MaxSize:            1,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -720,14 +740,15 @@ func TestSniffer_Start_EarlyFailureCleanup(t *testing.T) {
 	invalidDir := filepath.Join(readOnlyDir, "cannot", "be", "created")
 
 	config := ProfilingConfig{
-		Enabled:           true,
-		Interval:          "100ms",
-		Directory:         invalidDir, // This will cause directory creation to fail
-		ServerHost:        "127.0.0.1",
-		ServerPort:        0,
-		EnablePprofServer: false,
-		FileLogging:       true, // Enable file logging to trigger directory creation
-		MaxSize:           1,
+		Enabled:            true,
+		Interval:           "100ms",
+		Directory:          invalidDir, // This will cause directory creation to fail
+		ServerHost:         "127.0.0.1",
+		ServerPort:         0,
+		EnablePprofServer:  false,
+		FileLogging:        true, // Enable file logging to trigger directory creation
+		MaxSize:            1,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -754,14 +775,15 @@ func TestSniffer_Start_SnapshotPortAlreadyInUse(t *testing.T) {
 	reservedPort := listener.Addr().(*net.TCPAddr).Port
 
 	config := ProfilingConfig{
-		Enabled:           true,
-		Interval:          "100ms",
-		Directory:         t.TempDir(),
-		ServerHost:        "127.0.0.1",
-		ServerPort:        reservedPort, // Use the already-in-use port
-		EnablePprofServer: false,
-		FileLogging:       false,
-		MaxSize:           1,
+		Enabled:            true,
+		Interval:           "100ms",
+		Directory:          t.TempDir(),
+		ServerHost:         "127.0.0.1",
+		ServerPort:         reservedPort, // Use the already-in-use port
+		EnablePprofServer:  false,
+		FileLogging:        false,
+		MaxSize:            1,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -799,15 +821,16 @@ func TestSniffer_Start_PprofPortAlreadyInUse(t *testing.T) {
 	// Keep this listener open to block the port
 
 	config := ProfilingConfig{
-		Enabled:           true,
-		Interval:          "100ms",
-		Directory:         t.TempDir(),
-		ServerHost:        "127.0.0.1",
-		ServerPort:        snapshotPort,
-		EnablePprofServer: true,
-		PprofPort:         pprofPort, // Use the already-in-use port
-		FileLogging:       false,
-		MaxSize:           1,
+		Enabled:            true,
+		Interval:           "100ms",
+		Directory:          t.TempDir(),
+		ServerHost:         "127.0.0.1",
+		ServerPort:         snapshotPort,
+		EnablePprofServer:  true,
+		PprofPort:          pprofPort, // Use the already-in-use port
+		FileLogging:        false,
+		MaxSize:            1,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -849,15 +872,16 @@ func TestSniffer_VerifyPortsReleased_Success(t *testing.T) {
 	pprofListener.Close() // Release immediately
 
 	config := ProfilingConfig{
-		Enabled:           true,
-		Interval:          "100ms",
-		Directory:         t.TempDir(),
-		ServerHost:        "127.0.0.1",
-		ServerPort:        snapshotPort,
-		EnablePprofServer: true,
-		PprofPort:         pprofPort,
-		FileLogging:       false,
-		MaxSize:           1,
+		Enabled:            true,
+		Interval:           "100ms",
+		Directory:          t.TempDir(),
+		ServerHost:         "127.0.0.1",
+		ServerPort:         snapshotPort,
+		EnablePprofServer:  true,
+		PprofPort:          pprofPort,
+		FileLogging:        false,
+		MaxSize:            1,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -905,10 +929,11 @@ func TestSniffer_VerifyPortsReleased_WithTimeout(t *testing.T) {
 	defer pprofListener.Close()
 
 	config := ProfilingConfig{
-		ServerHost:        "127.0.0.1",
-		ServerPort:        snapshotPort,
-		EnablePprofServer: true,
-		PprofPort:         pprofPort,
+		ServerHost:         "127.0.0.1",
+		ServerPort:         snapshotPort,
+		EnablePprofServer:  true,
+		PprofPort:          pprofPort,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -929,8 +954,9 @@ func TestSniffer_VerifyPortsReleased_WithTimeout(t *testing.T) {
 // TestSniffer_VerifyPortsReleased_EmptyServerHost verifies early return when serverHost is empty
 func TestSniffer_VerifyPortsReleased_EmptyServerHost(t *testing.T) {
 	config := ProfilingConfig{
-		ServerHost: "", // Empty host
-		ServerPort: 8080,
+		ServerHost:         "", // Empty host
+		ServerPort:         8080,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -946,10 +972,11 @@ func TestSniffer_VerifyPortsReleased_EmptyServerHost(t *testing.T) {
 // TestSniffer_VerifyPortsReleased_NoPorts verifies early return when no ports need checking
 func TestSniffer_VerifyPortsReleased_NoPorts(t *testing.T) {
 	config := ProfilingConfig{
-		ServerHost:        "127.0.0.1",
-		ServerPort:        0, // Invalid port
-		EnablePprofServer: false,
-		PprofPort:         0,
+		ServerHost:         "127.0.0.1",
+		ServerPort:         0, // Invalid port
+		EnablePprofServer:  false,
+		PprofPort:          0,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -970,9 +997,10 @@ func TestSniffer_VerifyPortsReleased_OnlySnapshotPort(t *testing.T) {
 	listener.Close() // Release immediately
 
 	config := ProfilingConfig{
-		ServerHost:        "127.0.0.1",
-		ServerPort:        port,
-		EnablePprofServer: false, // Disable pprof
+		ServerHost:         "127.0.0.1",
+		ServerPort:         port,
+		EnablePprofServer:  false, // Disable pprof
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -994,10 +1022,11 @@ func TestSniffer_VerifyPortsReleased_OnlyPprofPort(t *testing.T) {
 	listener.Close() // Release immediately
 
 	config := ProfilingConfig{
-		ServerHost:        "127.0.0.1",
-		ServerPort:        0, // Invalid snapshot port
-		EnablePprofServer: true,
-		PprofPort:         port,
+		ServerHost:         "127.0.0.1",
+		ServerPort:         0, // Invalid snapshot port
+		EnablePprofServer:  true,
+		PprofPort:          port,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -1025,15 +1054,16 @@ func TestSniffer_HotReload_PortsReleasedProperly(t *testing.T) {
 	pprofListener.Close()
 
 	config := ProfilingConfig{
-		Enabled:           true,
-		Interval:          "100ms",
-		Directory:         t.TempDir(),
-		ServerHost:        "127.0.0.1",
-		ServerPort:        snapshotPort,
-		EnablePprofServer: true,
-		PprofPort:         pprofPort,
-		FileLogging:       false,
-		MaxSize:           1,
+		Enabled:            true,
+		Interval:           "100ms",
+		Directory:          t.TempDir(),
+		ServerHost:         "127.0.0.1",
+		ServerPort:         snapshotPort,
+		EnablePprofServer:  true,
+		PprofPort:          pprofPort,
+		FileLogging:        false,
+		MaxSize:            1,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer1 := New(config)
@@ -1070,14 +1100,15 @@ func TestSniffer_ShutdownTimeout_SnapshotServer(t *testing.T) {
 
 	// Configure profiling to start a snapshot server and verify Stop completes promptly.
 	config := ProfilingConfig{
-		Enabled:           true,
-		Interval:          "100ms",
-		Directory:         tmpDir,
-		ServerHost:        "127.0.0.1",
-		ServerPort:        0, // Use dynamic port
-		EnablePprofServer: false,
-		FileLogging:       false,
-		MaxSize:           1,
+		Enabled:            true,
+		Interval:           "100ms",
+		Directory:          tmpDir,
+		ServerHost:         "127.0.0.1",
+		ServerPort:         0, // Use dynamic port
+		EnablePprofServer:  false,
+		FileLogging:        false,
+		MaxSize:            1,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -1114,15 +1145,16 @@ func TestSniffer_ShutdownTimeout_PprofServer(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	config := ProfilingConfig{
-		Enabled:           true,
-		Interval:          "100ms",
-		Directory:         tmpDir,
-		ServerHost:        "127.0.0.1",
-		ServerPort:        0, // Use ephemeral port
-		EnablePprofServer: true,
-		PprofPort:         0, // Use ephemeral port
-		FileLogging:       false,
-		MaxSize:           1,
+		Enabled:            true,
+		Interval:           "100ms",
+		Directory:          tmpDir,
+		ServerHost:         "127.0.0.1",
+		ServerPort:         0, // Use ephemeral port
+		EnablePprofServer:  true,
+		PprofPort:          0, // Use ephemeral port
+		FileLogging:        false,
+		MaxSize:            1,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -1168,15 +1200,16 @@ func TestSniffer_GracefulShutdown_Success(t *testing.T) {
 	pprofListener.Close()
 
 	config := ProfilingConfig{
-		Enabled:           true,
-		Interval:          "100ms",
-		Directory:         tmpDir,
-		ServerHost:        "127.0.0.1",
-		ServerPort:        snapshotPort,
-		EnablePprofServer: true,
-		PprofPort:         pprofPort,
-		FileLogging:       false,
-		MaxSize:           1,
+		Enabled:            true,
+		Interval:           "100ms",
+		Directory:          tmpDir,
+		ServerHost:         "127.0.0.1",
+		ServerPort:         snapshotPort,
+		EnablePprofServer:  true,
+		PprofPort:          pprofPort,
+		FileLogging:        false,
+		MaxSize:            1,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -1216,15 +1249,16 @@ func TestSniffer_MultipleStopCalls(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	config := ProfilingConfig{
-		Enabled:           true,
-		Interval:          "100ms",
-		Directory:         tmpDir,
-		ServerHost:        "127.0.0.1",
-		ServerPort:        0, // Use ephemeral port
-		EnablePprofServer: true,
-		PprofPort:         0, // Use ephemeral port
-		FileLogging:       false,
-		MaxSize:           1,
+		Enabled:            true,
+		Interval:           "100ms",
+		Directory:          tmpDir,
+		ServerHost:         "127.0.0.1",
+		ServerPort:         0, // Use ephemeral port
+		EnablePprofServer:  true,
+		PprofPort:          0, // Use ephemeral port
+		FileLogging:        false,
+		MaxSize:            1,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -1249,14 +1283,15 @@ func TestSniffer_RapidStartStop(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	config := ProfilingConfig{
-		Enabled:           true,
-		Interval:          "100ms",
-		Directory:         tmpDir,
-		ServerHost:        "127.0.0.1",
-		ServerPort:        0,
-		EnablePprofServer: false, // Disable pprof to simplify test
-		FileLogging:       false,
-		MaxSize:           1,
+		Enabled:            true,
+		Interval:           "100ms",
+		Directory:          tmpDir,
+		ServerHost:         "127.0.0.1",
+		ServerPort:         0,
+		EnablePprofServer:  false, // Disable pprof to simplify test
+		FileLogging:        false,
+		MaxSize:            1,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	// Perform multiple rapid start/stop cycles
@@ -1288,14 +1323,15 @@ func TestSniffer_ShutdownWithActiveConnections(t *testing.T) {
 	snapshotListener.Close()
 
 	config := ProfilingConfig{
-		Enabled:           true,
-		Interval:          "100ms",
-		Directory:         tmpDir,
-		ServerHost:        "127.0.0.1",
-		ServerPort:        snapshotPort,
-		EnablePprofServer: false,
-		FileLogging:       false,
-		MaxSize:           1,
+		Enabled:            true,
+		Interval:           "100ms",
+		Directory:          tmpDir,
+		ServerHost:         "127.0.0.1",
+		ServerPort:         snapshotPort,
+		EnablePprofServer:  false,
+		FileLogging:        false,
+		MaxSize:            1,
+		PortReleaseTimeout: testPortReleaseTimeout,
 	}
 
 	sniffer := New(config)
@@ -1349,4 +1385,119 @@ func TestSniffer_ShutdownWithActiveConnections(t *testing.T) {
 	elapsed := time.Since(start)
 
 	assert.Less(t, elapsed, 10*time.Second, "Shutdown should complete even with active connections")
+}
+
+// TestSniffer_ConfigurablePortReleaseTimeout verifies that PortReleaseTimeout can be configured
+func TestSniffer_ConfigurablePortReleaseTimeout(t *testing.T) {
+	t.Run("uses default 30s when not configured", func(t *testing.T) {
+		tmpDir := t.TempDir()
+
+		config := ProfilingConfig{
+			Enabled:           true,
+			Interval:          "100ms",
+			Directory:         tmpDir,
+			ServerHost:        "127.0.0.1",
+			ServerPort:        0,
+			EnablePprofServer: false,
+			FileLogging:       false,
+			MaxSize:           1,
+			// PortReleaseTimeout not set - should use 30s default
+		}
+
+		sniffer := New(config)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+
+		err := sniffer.Start(ctx)
+		require.NoError(t, err)
+
+		time.Sleep(100 * time.Millisecond)
+
+		start := time.Now()
+		sniffer.Stop()
+		elapsed := time.Since(start)
+
+		// With default 30s timeout, should complete quickly (ports release fast in tests)
+		assert.Less(t, elapsed, 2*time.Second, "Should complete quickly with default timeout")
+	})
+
+	t.Run("uses custom timeout when configured", func(t *testing.T) {
+		tmpDir := t.TempDir()
+
+		config := ProfilingConfig{
+			Enabled:            true,
+			Interval:           "100ms",
+			Directory:          tmpDir,
+			ServerHost:         "127.0.0.1",
+			ServerPort:         0,
+			EnablePprofServer:  false,
+			FileLogging:        false,
+			MaxSize:            1,
+			PortReleaseTimeout: 500 * time.Millisecond, // Custom short timeout for test
+		}
+
+		sniffer := New(config)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+
+		err := sniffer.Start(ctx)
+		require.NoError(t, err)
+
+		time.Sleep(100 * time.Millisecond)
+
+		start := time.Now()
+		sniffer.Stop()
+		elapsed := time.Since(start)
+
+		// Should complete within the custom timeout window
+		assert.Less(t, elapsed, 1*time.Second, "Should complete with custom timeout")
+	})
+
+	t.Run("actually waits for configured timeout when port is held", func(t *testing.T) {
+		tmpDir := t.TempDir()
+
+		// Allocate a port that we'll hold to prevent release
+		listener, err := net.Listen("tcp", "127.0.0.1:0")
+		require.NoError(t, err)
+		heldPort := listener.Addr().(*net.TCPAddr).Port
+
+		config := ProfilingConfig{
+			Enabled:            true,
+			Interval:           "100ms",
+			Directory:          tmpDir,
+			ServerHost:         "127.0.0.1",
+			ServerPort:         0, // Will use ephemeral port
+			EnablePprofServer:  false,
+			FileLogging:        false,
+			MaxSize:            1,
+			PortReleaseTimeout: 2 * time.Second, // Custom 2s timeout for this test
+		}
+
+		sniffer := New(config)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+
+		err = sniffer.Start(ctx)
+		require.NoError(t, err)
+
+		time.Sleep(100 * time.Millisecond)
+
+		// Manually set the actual snapshot port to our held port
+		// This simulates the case where a port isn't released quickly
+		sniffer.mu.Lock()
+		sniffer.actualSnapshotPort = heldPort
+		sniffer.mu.Unlock()
+
+		// Stop should wait for the configured timeout attempting to verify port release
+		start := time.Now()
+		sniffer.Stop()
+		elapsed := time.Since(start)
+
+		// Should wait for at least the configured timeout (2s) since port is held
+		assert.GreaterOrEqual(t, elapsed, 2*time.Second, "Should wait for configured timeout when port is held")
+		assert.Less(t, elapsed, 3*time.Second, "Should not wait significantly longer than configured timeout")
+
+		// Clean up the held port
+		listener.Close()
+	})
 }

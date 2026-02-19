@@ -1,5 +1,7 @@
 package sniff
 
+import "time"
+
 type MemStats struct {
 	Alloc           uint64 `json:"alloc"`
 	AllocMiB        uint64 `json:"alloc_mib"`
@@ -55,4 +57,8 @@ type ProfilingConfig struct {
 	Directory string
 	// MaxSize is the maximum size (in MB) of a stats file before it is rolled.
 	MaxSize int64
+	// PortReleaseTimeout is the maximum time to wait for ports to be released during shutdown.
+	// If not set (zero value), defaults to 30 seconds to ensure reliable hot reloads in production.
+	// Tests can set this to a shorter duration (e.g., 5s) for faster feedback.
+	PortReleaseTimeout time.Duration
 }

@@ -163,9 +163,16 @@ func (s *Sniffer) Stop() {
 
 	var serverHost string
 	var enablePprof bool
+	var timeout time.Duration
 	if s.opts != nil {
 		serverHost = s.opts.ServerHost
 		enablePprof = s.opts.EnablePprofServer
+		timeout = s.opts.PortReleaseTimeout
+	}
+
+	// Default to 30 seconds if not configured
+	if timeout == 0 {
+		timeout = 30 * time.Second // Default: generous timeout for production reliability
 	}
 
 	// Cancel the context to signal all components to stop
@@ -178,8 +185,8 @@ func (s *Sniffer) Stop() {
 
 	// Verify that ports are actually released before returning
 	// This ensures reliable hot reloads and prevents "address already in use" errors
-	// The verification loop will retry for up to 30 seconds with 100ms intervals
-	s.verifyPortsReleased(snapshotPort, pprofPort, serverHost, enablePprof, 30*time.Second)
+	// The verification loop will retry with 100ms intervals up to the configured timeout
+	s.verifyPortsReleased(snapshotPort, pprofPort, serverHost, enablePprof, timeout)
 
 	// Clear state after shutdown is complete
 	s.mu.Lock()
@@ -202,6 +209,7 @@ func (s *Sniffer) verifyPortsReleased(snapshotPort, pprofPort int, serverHost st
 	}
 
 	checkInterval := 100 * time.Millisecond
+	startTime := time.Now()
 	deadline := time.Now().Add(maxWait)
 
 	portsToCheck := make(map[string]int)
@@ -240,7 +248,7 @@ func (s *Sniffer) verifyPortsReleased(snapshotPort, pprofPort int, serverHost st
 		if len(portsToCheck) > 0 {
 			l.Debug().
 				Any("ports_still_in_use", portsToCheck).
-				Dur("waited_so_far", time.Since(deadline.Add(-maxWait))).
+				Dur("waited_so_far", time.Since(startTime)).
 				Dur("max_wait", maxWait).
 				Dur("check_interval", checkInterval).
 				Msg("Waiting for ports to be released...")
