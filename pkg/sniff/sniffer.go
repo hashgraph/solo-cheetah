@@ -19,14 +19,16 @@ import (
 )
 
 type Sniffer struct {
-	opts             *ProfilingConfig
-	nextRotationHour *time.Time
-	lastSnapshot     *Stats
-	ctx              context.Context
-	cancel           context.CancelFunc
-	mu               sync.Mutex
-	pprofServer      *http.Server   // Add reference for proper shutdown
-	shutdownWg       sync.WaitGroup // Coordinate shutdown of all components
+	opts               *ProfilingConfig
+	nextRotationHour   *time.Time
+	lastSnapshot       *Stats
+	ctx                context.Context
+	cancel             context.CancelFunc
+	mu                 sync.Mutex
+	pprofServer        *http.Server   // Add reference for proper shutdown
+	shutdownWg         sync.WaitGroup // Coordinate shutdown of all components
+	actualSnapshotPort int            // Actual port bound (may differ from config if using port 0)
+	actualPprofPort    int            // Actual port bound (may differ from config if using port 0)
 }
 
 func New(opts ProfilingConfig) *Sniffer {
@@ -74,7 +76,7 @@ func (s *Sniffer) Start(ctx context.Context) error {
 		return err
 	}
 
-	if s.opts.EnablePprofServer && s.opts.PprofPort > 0 {
+	if s.opts.EnablePprofServer {
 		// Start pprof server with proper shutdown management
 		pprofAddr := fmt.Sprintf("%s:%d", s.opts.ServerHost, s.opts.PprofPort)
 
@@ -86,7 +88,9 @@ func (s *Sniffer) Start(ctx context.Context) error {
 			return fmt.Errorf("failed to bind pprof server to %s: %w", pprofAddr, err)
 		}
 
+		// Store actual bound port (important for ephemeral port 0)
 		s.mu.Lock()
+		s.actualPprofPort = listener.Addr().(*net.TCPAddr).Port
 		s.pprofServer = &http.Server{
 			Addr: pprofAddr,
 			// Use default pprof handlers
@@ -113,17 +117,29 @@ func (s *Sniffer) Start(ctx context.Context) error {
 			defer s.shutdownWg.Done()
 			<-s.ctx.Done()
 			logx.As().Info().Msg("Shutting down pprof server...")
-			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			// Use shorter timeout for hot reload scenarios (1 second instead of 5)
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
 			defer cancel()
 
 			if err := server.Shutdown(shutdownCtx); err != nil {
-				logx.As().Error().Err(err).Msg("Failed to shut down pprof server gracefully")
-				// Force close if graceful shutdown fails
-				if closeErr := server.Close(); closeErr != nil {
-					logx.As().Error().Err(closeErr).Msg("Failed to force close pprof server")
+				switch {
+				case errors.Is(err, context.DeadlineExceeded):
+					logx.As().Warn().Err(err).Msg("Pprof server graceful shutdown timed out; forcing close")
+					// Force close immediately for faster hot reload
+					if closeErr := server.Close(); closeErr != nil {
+						logx.As().Error().Err(closeErr).Msg("Failed to force close pprof server after timeout")
+					}
+				case errors.Is(err, http.ErrServerClosed):
+					// Server already closed; no further action required
+					logx.As().Debug().Err(err).Msg("Pprof server already closed before shutdown completed")
+				default:
+					logx.As().Error().Err(err).Msg("Unexpected pprof server shutdown error; forcing close")
+					if closeErr := server.Close(); closeErr != nil {
+						logx.As().Error().Err(closeErr).Msg("Failed to force close pprof server after unexpected shutdown error")
+					}
 				}
 			} else {
-				logx.As().Info().Msg("Pprof server shut down successfully")
+				logx.As().Debug().Msg("Pprof server shut down successfully")
 			}
 		}()
 	}
@@ -139,13 +155,15 @@ func (s *Sniffer) Start(ctx context.Context) error {
 }
 
 func (s *Sniffer) Stop() {
-	// Store all needed config values before clearing state to avoid race conditions
-	var snapshotPort, pprofPort int
+	// Store all needed values before clearing state to avoid race conditions
+	s.mu.Lock()
+	snapshotPort := s.actualSnapshotPort // Use actual bound port, not config port
+	pprofPort := s.actualPprofPort       // Use actual bound port, not config port
+	s.mu.Unlock()
+
 	var serverHost string
 	var enablePprof bool
 	if s.opts != nil {
-		snapshotPort = s.opts.ServerPort
-		pprofPort = s.opts.PprofPort
 		serverHost = s.opts.ServerHost
 		enablePprof = s.opts.EnablePprofServer
 	}
@@ -160,13 +178,16 @@ func (s *Sniffer) Stop() {
 
 	// Verify that ports are actually released before returning
 	// This ensures reliable hot reloads and prevents "address already in use" errors
-	s.verifyPortsReleased(snapshotPort, pprofPort, serverHost, enablePprof, 2*time.Second)
+	// The verification loop will retry for up to 5 seconds with 50ms intervals
+	s.verifyPortsReleased(snapshotPort, pprofPort, serverHost, enablePprof, 5*time.Second)
 
 	// Clear state after shutdown is complete
 	s.mu.Lock()
 	s.pprofServer = nil
 	s.cancel = nil
 	s.ctx = nil
+	s.actualSnapshotPort = 0
+	s.actualPprofPort = 0
 	s.mu.Unlock()
 
 	logx.As().Debug().Msg("Sniffer shutdown completed")
@@ -266,6 +287,11 @@ func (s *Sniffer) startSnapshotServer() error {
 		return fmt.Errorf("failed to bind snapshot server to %s: %w", serverURL, err)
 	}
 
+	// Store actual bound port (important for ephemeral port 0)
+	s.mu.Lock()
+	s.actualSnapshotPort = listener.Addr().(*net.TCPAddr).Port
+	s.mu.Unlock()
+
 	// Track snapshot server goroutines for shutdown coordination
 	s.shutdownWg.Add(1)
 	go func() {
@@ -283,14 +309,26 @@ func (s *Sniffer) startSnapshotServer() error {
 		defer s.shutdownWg.Done()
 		<-s.ctx.Done()
 		logx.As().Info().Msg("Shutting down snapshot server...")
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		// Use shorter timeout for hot reload scenarios (1 second instead of 5)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
 		defer cancel()
 
 		if err := sv.Shutdown(shutdownCtx); err != nil {
-			logx.As().Error().Err(err).Msg("Failed to shut down snapshot server")
-			// Force close if graceful shutdown fails
-			if closeErr := sv.Close(); closeErr != nil {
-				logx.As().Error().Err(closeErr).Msg("Failed to force close snapshot server")
+			switch {
+			case errors.Is(err, context.DeadlineExceeded):
+				logx.As().Warn().Err(err).Msg("Snapshot server graceful shutdown timed out; forcing close")
+				// Force close immediately for faster hot reload
+				if closeErr := sv.Close(); closeErr != nil {
+					logx.As().Error().Err(closeErr).Msg("Failed to force close snapshot server after timeout")
+				}
+			case errors.Is(err, http.ErrServerClosed):
+				// Server already closed; no further action required
+				logx.As().Debug().Err(err).Msg("Snapshot server already closed before shutdown completed")
+			default:
+				logx.As().Error().Err(err).Msg("Unexpected snapshot server shutdown error; forcing close")
+				if closeErr := sv.Close(); closeErr != nil {
+					logx.As().Error().Err(closeErr).Msg("Failed to force close snapshot server after unexpected shutdown error")
+				}
 			}
 		} else {
 			logx.As().Debug().Msg("Snapshot server shut down successfully")

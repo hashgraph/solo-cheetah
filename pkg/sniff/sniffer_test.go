@@ -440,9 +440,9 @@ func TestSniffer_ResourceCleanup(t *testing.T) {
 		Interval:          "50ms",
 		Directory:         tmpDir,
 		ServerHost:        "127.0.0.1",
-		ServerPort:        0, // Use dynamic port allocation to avoid conflicts
+		ServerPort:        0, // Use ephemeral port
 		EnablePprofServer: true,
-		PprofPort:         0, // Use dynamic port allocation to avoid conflicts
+		PprofPort:         0, // Use ephemeral port
 		FileLogging:       true,
 		MaxSize:           1,
 	}
@@ -586,9 +586,9 @@ func TestSniffer_SynchronousShutdown(t *testing.T) {
 		Interval:          "50ms",
 		Directory:         tmpDir,
 		ServerHost:        "127.0.0.1",
-		ServerPort:        0, // Use random port
+		ServerPort:        0, // Use ephemeral port
 		EnablePprofServer: true,
-		PprofPort:         0, // Use random port
+		PprofPort:         0, // Use ephemeral port
 		FileLogging:       true,
 		MaxSize:           1,
 	}
@@ -1061,4 +1061,292 @@ func TestSniffer_HotReload_PortsReleasedProperly(t *testing.T) {
 
 	// Clean up
 	sniffer2.Stop()
+}
+
+// TestSniffer_ShutdownTimeout_SnapshotServer verifies that snapshot server shutdown
+// completes successfully and does not hang indefinitely when Stop is called.
+func TestSniffer_ShutdownTimeout_SnapshotServer(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	// Configure profiling to start a snapshot server and verify Stop completes promptly.
+	config := ProfilingConfig{
+		Enabled:           true,
+		Interval:          "100ms",
+		Directory:         tmpDir,
+		ServerHost:        "127.0.0.1",
+		ServerPort:        0, // Use dynamic port
+		EnablePprofServer: false,
+		FileLogging:       false,
+		MaxSize:           1,
+	}
+
+	sniffer := New(config)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	err := sniffer.Start(ctx)
+	require.NoError(t, err)
+
+	// Give server time to start
+	time.Sleep(100 * time.Millisecond)
+
+	// Stop should complete successfully within reasonable time
+	// Run Stop() in goroutine to detect hangs and fail fast
+	done := make(chan time.Duration, 1)
+	go func() {
+		start := time.Now()
+		sniffer.Stop()
+		done <- time.Since(start)
+	}()
+
+	select {
+	case elapsed := <-done:
+		// Should complete reasonably quickly (within a few seconds including port verification)
+		assert.Less(t, elapsed, 10*time.Second, "Stop should complete within reasonable time")
+	case <-time.After(15 * time.Second):
+		t.Fatal("Stop() hung and did not complete within 15 seconds")
+	}
+}
+
+// TestSniffer_ShutdownTimeout_PprofServer verifies that pprof server shutdown
+// completes successfully and does not hang indefinitely when Stop is called.
+func TestSniffer_ShutdownTimeout_PprofServer(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	config := ProfilingConfig{
+		Enabled:           true,
+		Interval:          "100ms",
+		Directory:         tmpDir,
+		ServerHost:        "127.0.0.1",
+		ServerPort:        0, // Use ephemeral port
+		EnablePprofServer: true,
+		PprofPort:         0, // Use ephemeral port
+		FileLogging:       false,
+		MaxSize:           1,
+	}
+
+	sniffer := New(config)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	err := sniffer.Start(ctx)
+	require.NoError(t, err)
+
+	// Give servers time to start
+	time.Sleep(100 * time.Millisecond)
+
+	// Stop should complete successfully within reasonable time
+	// Run Stop() in goroutine to detect hangs and fail fast
+	done := make(chan time.Duration, 1)
+	go func() {
+		start := time.Now()
+		sniffer.Stop()
+		done <- time.Since(start)
+	}()
+
+	select {
+	case elapsed := <-done:
+		// Should complete reasonably quickly (within a few seconds including port verification)
+		assert.Less(t, elapsed, 10*time.Second, "Stop should complete within reasonable time")
+	case <-time.After(15 * time.Second):
+		t.Fatal("Stop() hung and did not complete within 15 seconds")
+	}
+}
+
+// TestSniffer_GracefulShutdown_Success verifies successful graceful shutdown
+func TestSniffer_GracefulShutdown_Success(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	snapshotListener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	snapshotPort := snapshotListener.Addr().(*net.TCPAddr).Port
+	snapshotListener.Close()
+
+	pprofListener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	pprofPort := pprofListener.Addr().(*net.TCPAddr).Port
+	pprofListener.Close()
+
+	config := ProfilingConfig{
+		Enabled:           true,
+		Interval:          "100ms",
+		Directory:         tmpDir,
+		ServerHost:        "127.0.0.1",
+		ServerPort:        snapshotPort,
+		EnablePprofServer: true,
+		PprofPort:         pprofPort,
+		FileLogging:       false,
+		MaxSize:           1,
+	}
+
+	sniffer := New(config)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	err = sniffer.Start(ctx)
+	require.NoError(t, err)
+
+	// Give servers time to start
+	time.Sleep(100 * time.Millisecond)
+
+	// Normal shutdown should complete gracefully
+	start := time.Now()
+	sniffer.Stop()
+	elapsed := time.Since(start)
+
+	// Graceful shutdown should be relatively fast
+	assert.Less(t, elapsed, 8*time.Second, "Graceful shutdown should complete within reasonable time")
+
+	// Verify ports are released
+	testListener1, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", snapshotPort))
+	if err == nil {
+		testListener1.Close()
+	}
+	assert.NoError(t, err, "Snapshot port should be released after shutdown")
+
+	testListener2, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", pprofPort))
+	if err == nil {
+		testListener2.Close()
+	}
+	assert.NoError(t, err, "Pprof port should be released after shutdown")
+}
+
+// TestSniffer_MultipleStopCalls verifies that calling Stop multiple times is safe
+func TestSniffer_MultipleStopCalls(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	config := ProfilingConfig{
+		Enabled:           true,
+		Interval:          "100ms",
+		Directory:         tmpDir,
+		ServerHost:        "127.0.0.1",
+		ServerPort:        0, // Use ephemeral port
+		EnablePprofServer: true,
+		PprofPort:         0, // Use ephemeral port
+		FileLogging:       false,
+		MaxSize:           1,
+	}
+
+	sniffer := New(config)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	err := sniffer.Start(ctx)
+	require.NoError(t, err)
+
+	time.Sleep(100 * time.Millisecond)
+
+	// Multiple Stop calls should not panic or cause issues
+	assert.NotPanics(t, func() {
+		sniffer.Stop()
+		sniffer.Stop() // Second call - context already canceled
+		sniffer.Stop() // Third call - should be idempotent
+	})
+}
+
+// TestSniffer_RapidStartStop verifies rapid start/stop cycles work correctly
+func TestSniffer_RapidStartStop(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	config := ProfilingConfig{
+		Enabled:           true,
+		Interval:          "100ms",
+		Directory:         tmpDir,
+		ServerHost:        "127.0.0.1",
+		ServerPort:        0,
+		EnablePprofServer: false, // Disable pprof to simplify test
+		FileLogging:       false,
+		MaxSize:           1,
+	}
+
+	// Perform multiple rapid start/stop cycles
+	for i := 0; i < 3; i++ {
+		sniffer := New(config)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+
+		err := sniffer.Start(ctx)
+		require.NoError(t, err, "Start should succeed on iteration %d", i)
+
+		// Very short delay
+		time.Sleep(50 * time.Millisecond)
+
+		sniffer.Stop()
+		cancel()
+
+		// Small delay between cycles
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// TestSniffer_ShutdownWithActiveConnections simulates shutdown with potential active connections
+func TestSniffer_ShutdownWithActiveConnections(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	snapshotListener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	snapshotPort := snapshotListener.Addr().(*net.TCPAddr).Port
+	snapshotListener.Close()
+
+	config := ProfilingConfig{
+		Enabled:           true,
+		Interval:          "100ms",
+		Directory:         tmpDir,
+		ServerHost:        "127.0.0.1",
+		ServerPort:        snapshotPort,
+		EnablePprofServer: false,
+		FileLogging:       false,
+		MaxSize:           1,
+	}
+
+	sniffer := New(config)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	err = sniffer.Start(ctx)
+	require.NoError(t, err)
+
+	// Give the sniffer a brief moment to start the snapshot server
+	time.Sleep(100 * time.Millisecond)
+
+	// Channel to signal when a connection has been successfully established
+	connEstablished := make(chan struct{})
+
+	// Make a request to the snapshot server to simulate active connection
+	go func() {
+		// Retry dialing for a short window in case the server is not yet ready
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			// Use DialTimeout and properly close connection to avoid leaking file descriptors
+			conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", snapshotPort), 200*time.Millisecond)
+			if err == nil {
+				// Signal that we have an active connection
+				close(connEstablished)
+				defer conn.Close()
+				// Keep connection open briefly to simulate active connection during shutdown
+				time.Sleep(50 * time.Millisecond)
+				return
+			}
+			if time.Now().After(deadline) {
+				// Could not establish a connection within the deadline; give up
+				return
+			}
+			// Back off briefly before retrying
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+
+	// Wait until we know we have an active connection or time out
+	select {
+	case <-connEstablished:
+		// Proceed with shutdown while connection is active
+	case <-time.After(3 * time.Second):
+		t.Fatalf("failed to establish active connection to snapshot server")
+	}
+
+	// Shutdown should still complete successfully even with active connection
+	start := time.Now()
+	sniffer.Stop()
+	elapsed := time.Since(start)
+
+	assert.Less(t, elapsed, 10*time.Second, "Shutdown should complete even with active connections")
 }
