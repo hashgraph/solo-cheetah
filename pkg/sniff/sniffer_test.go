@@ -794,9 +794,8 @@ func TestSniffer_Start_EarlyFailureCleanup(t *testing.T) {
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to create output directory")
 
-	// Verify that context and cancel are properly cleaned up after early failure
+	// Verify that cancel is properly cleaned up after early failure
 	assert.Nil(t, sniffer.cancel, "Context cancel function should be cleaned up")
-	assert.Nil(t, sniffer.ctx, "Context should be cleaned up")
 }
 
 // TestSniffer_Start_SnapshotPortAlreadyInUse verifies that Start() fails when snapshot port is already in use

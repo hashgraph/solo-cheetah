@@ -126,10 +126,12 @@ func (s *Sniffer) Start(ctx context.Context) error {
 
 		// Track pprof server goroutines for shutdown coordination
 		s.shutdownWg.Add(1)
+		// Capture port for logging (avoids race if actualPprofPort is modified externally)
+		pprofPort := s.actualPprofPort
 		go func() {
 			defer s.shutdownWg.Done()
 			logx.As().Info().
-				Int("actual_port", s.actualPprofPort).
+				Int("actual_port", pprofPort).
 				Msg(fmt.Sprintf("Starting pprof server on %s", listener.Addr().String()))
 			// Use Serve() with pre-opened listener to avoid race condition
 			if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -366,10 +368,12 @@ func (s *Sniffer) startSnapshotServer() error {
 
 	// Track snapshot server goroutines for shutdown coordination
 	s.shutdownWg.Add(1)
+	// Capture port for logging (avoids race if actualSnapshotPort is modified externally)
+	snapshotPort := s.actualSnapshotPort
 	go func() {
 		defer s.shutdownWg.Done()
 		logx.As().Info().
-			Int("actual_port", s.actualSnapshotPort).
+			Int("actual_port", snapshotPort).
 			Msg(fmt.Sprintf("Starting snapshot server on %s", listener.Addr().String()))
 		// Use Serve() with pre-opened listener to avoid race condition
 		if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {

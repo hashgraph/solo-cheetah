@@ -458,7 +458,7 @@ func (uc *uploadController) startProfiler(ctx context.Context, profiling *sniff.
 func (uc *uploadController) stopProfiler(logger *zerolog.Logger) {
 	if uc.profiler != nil {
 		logger.Info().Msg("Stopping existing profiler and waiting for ports to be released...")
-		uc.profiler.Stop() // fully synchronous - waits for port release (up to 30s)
+		uc.profiler.Stop() // fully synchronous - waits for port release (up to the 5s default or configured timeout)
 		uc.profiler = nil
 		logger.Info().Msg("Existing profiler stopped and ports released")
 	} else {
