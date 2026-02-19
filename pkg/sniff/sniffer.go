@@ -163,9 +163,16 @@ func (s *Sniffer) Stop() {
 
 	var serverHost string
 	var enablePprof bool
+	var timeout time.Duration
 	if s.opts != nil {
 		serverHost = s.opts.ServerHost
 		enablePprof = s.opts.EnablePprofServer
+		timeout = s.opts.PortReleaseTimeout
+	}
+
+	// Default to 30 seconds if not configured
+	if timeout == 0 {
+		timeout = 30 * time.Second // Default: generous timeout for production reliability
 	}
 
 	// Cancel the context to signal all components to stop
@@ -178,8 +185,8 @@ func (s *Sniffer) Stop() {
 
 	// Verify that ports are actually released before returning
 	// This ensures reliable hot reloads and prevents "address already in use" errors
-	// The verification loop will retry for up to 5 seconds with 50ms intervals
-	s.verifyPortsReleased(snapshotPort, pprofPort, serverHost, enablePprof, 5*time.Second)
+	// The verification loop will retry with 100ms intervals up to the configured timeout
+	s.verifyPortsReleased(snapshotPort, pprofPort, serverHost, enablePprof, timeout)
 
 	// Clear state after shutdown is complete
 	s.mu.Lock()
@@ -201,7 +208,8 @@ func (s *Sniffer) verifyPortsReleased(snapshotPort, pprofPort int, serverHost st
 		return
 	}
 
-	checkInterval := 50 * time.Millisecond
+	checkInterval := 100 * time.Millisecond
+	startTime := time.Now()
 	deadline := time.Now().Add(maxWait)
 
 	portsToCheck := make(map[string]int)
@@ -216,6 +224,7 @@ func (s *Sniffer) verifyPortsReleased(snapshotPort, pprofPort int, serverHost st
 		return // No ports to check
 	}
 
+	l := logx.As()
 	for time.Now().Before(deadline) && len(portsToCheck) > 0 {
 		for name, port := range portsToCheck {
 			addr := fmt.Sprintf("%s:%d", serverHost, port)
@@ -223,13 +232,13 @@ func (s *Sniffer) verifyPortsReleased(snapshotPort, pprofPort int, serverHost st
 			if err == nil {
 				// Port is available - close listener and remove from check list
 				if err := listener.Close(); err != nil {
-					logx.As().Warn().Err(err).
+					l.Warn().Err(err).
 						Str("server", name).
 						Str("address", addr).
 						Msg("Warning: failed to close test listener for port verification")
 				}
 				delete(portsToCheck, name)
-				logx.As().Debug().
+				l.Debug().
 					Str("server", name).
 					Str("address", addr).
 					Msg("Port successfully released")
@@ -237,6 +246,12 @@ func (s *Sniffer) verifyPortsReleased(snapshotPort, pprofPort int, serverHost st
 		}
 
 		if len(portsToCheck) > 0 {
+			l.Debug().
+				Any("ports_still_in_use", portsToCheck).
+				Dur("waited_so_far", time.Since(startTime)).
+				Dur("max_wait", maxWait).
+				Dur("check_interval", checkInterval).
+				Msg("Waiting for ports to be released...")
 			time.Sleep(checkInterval)
 		}
 	}
@@ -244,7 +259,7 @@ func (s *Sniffer) verifyPortsReleased(snapshotPort, pprofPort int, serverHost st
 	// Log warning for any ports that are still not released
 	for name, port := range portsToCheck {
 		addr := fmt.Sprintf("%s:%d", serverHost, port)
-		logx.As().Warn().
+		l.Warn().
 			Str("server", name).
 			Str("address", addr).
 			Dur("max_wait", maxWait).
