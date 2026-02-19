@@ -244,7 +244,7 @@ func (s *Sniffer) Stop() {
 		logx.As().Debug().Msg("No ports to verify (sniffer never acquired resources)")
 	}
 
-	// Final state clear (belt and suspenders - already cleared above)
+	// Final state clear for ports after verifying shutdown
 	s.mu.Lock()
 	s.actualSnapshotPort = 0
 	s.actualPprofPort = 0
@@ -450,6 +450,7 @@ func (s *Sniffer) startCapturingStats() error {
 			}
 		}()
 
+		l := logx.As()
 		for {
 			select {
 			case <-s.ctx.Done():
@@ -471,7 +472,7 @@ func (s *Sniffer) startCapturingStats() error {
 					}
 				}
 
-				logx.As().Debug().
+				l.Debug().
 					Uint64("Alloc(MiB)", memStats.AllocMiB).
 					Uint64("HeapAlloc(MiB)", memStats.HeapAllocMiB).
 					Uint64("HeapSys(MiB)", memStats.HeapSysMiB).
