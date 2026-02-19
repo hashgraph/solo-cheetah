@@ -427,7 +427,9 @@ func (uc *uploadController) startProfiler(ctx context.Context, profiling *sniff.
 			}
 
 			// Failed attempt - Start() already called Stop() internally on failure,
-			// clearing resources. We can retry with the same instance.
+			// clearing resources and waiting for all goroutines to finish.
+			// The WaitGroup in Stop() ensures complete cleanup before retry.
+			// We can safely retry with the same instance.
 
 			logger.Warn().
 				Err(err).

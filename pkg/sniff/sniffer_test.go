@@ -296,6 +296,43 @@ func TestSniffer_CanRestartAfterStop(t *testing.T) {
 	sniffer.Stop()
 }
 
+func TestSniffer_PreventsConcurrentStart(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	config := ProfilingConfig{
+		Enabled:            true,
+		Interval:           "100ms",
+		Directory:          tmpDir,
+		ServerHost:         "127.0.0.1",
+		ServerPort:         0, // Use ephemeral port
+		EnablePprofServer:  false,
+		FileLogging:        false,
+		MaxSize:            1,
+		PortReleaseTimeout: testPortReleaseTimeout,
+	}
+
+	sniffer := New(config)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	// First Start() should succeed
+	err := sniffer.Start(ctx)
+	require.NoError(t, err, "First Start() should succeed")
+
+	// Second concurrent Start() should fail
+	err = sniffer.Start(ctx)
+	assert.Error(t, err, "Concurrent Start() should be prevented")
+	assert.Contains(t, err.Error(), "already started", "Error should indicate sniffer is already running")
+
+	// After Stop(), Start() should work again
+	sniffer.Stop()
+	err = sniffer.Start(ctx)
+	assert.NoError(t, err, "Start() should work after Stop()")
+
+	// Clean up
+	sniffer.Stop()
+}
+
 func TestSniffer_MultipleInstances(t *testing.T) {
 	tmpDir1 := t.TempDir()
 	tmpDir2 := t.TempDir()
