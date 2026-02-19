@@ -454,7 +454,7 @@ func (s *Sniffer) startCapturingStats() error {
 					}
 				}
 
-				logx.As().Info().
+				logx.As().Debug().
 					Uint64("Alloc(MiB)", memStats.AllocMiB).
 					Uint64("HeapAlloc(MiB)", memStats.HeapAllocMiB).
 					Uint64("HeapSys(MiB)", memStats.HeapSysMiB).
