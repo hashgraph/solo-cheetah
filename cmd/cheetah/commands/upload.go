@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -391,10 +392,10 @@ func sleepWithContext(ctx context.Context, duration time.Duration) bool {
 	defer timer.Stop()
 
 	select {
-	case <-ctx.Done():
-		return false // Cancelled
 	case <-timer.C:
-		return true // Completed
+		return true // completed normally
+	case <-ctx.Done():
+		return false // context cancelled
 	}
 }
 
@@ -402,13 +403,19 @@ func (uc *uploadController) startProfiler(ctx context.Context, profiling *sniff.
 	// stop existing profiler if running and wait for it to fully release resources
 	// This is critical for hot reload - we must wait for ports to be released
 	// before attempting to start a new profiler instance
+	// Note: stopProfiler() is synchronous and can take up to 30s (port release timeout)
 	uc.stopProfiler(logger)
 
 	// start profiling with new configuration if enabled
 	if profiling != nil && profiling.Enabled {
 		// Retry profiling start with context-aware backoff
-		maxRetries := 3
-		retryDelay := 200 * time.Millisecond
+		// Even though stopProfiler() waits for port release, there can be edge cases:
+		// - OS-level delays in actually releasing the port after listener.Close()
+		// - Race conditions between verification and actual availability
+		// - Port conflicts with other processes
+		// So we use generous retry delays and attempts to ensure reliability
+		maxRetries := 5
+		retryDelay := 500 * time.Millisecond // Start with 500ms (OS usually releases within this time)
 		var err error
 
 		for attempt := 1; attempt <= maxRetries; attempt++ {
@@ -430,6 +437,7 @@ func (uc *uploadController) startProfiler(ctx context.Context, profiling *sniff.
 				Err(err).
 				Int("attempt", attempt).
 				Int("maxRetries", maxRetries).
+				Dur("next_retry_delay", retryDelay).
 				Msg("Failed to start profiler, retrying...")
 
 			if attempt < maxRetries {
@@ -437,12 +445,23 @@ func (uc *uploadController) startProfiler(ctx context.Context, profiling *sniff.
 					logger.Info().Msg("Context cancelled during profiler retry backoff")
 					return
 				}
+				// Exponential backoff: 500ms, 1s, 2s, 4s (total ~7.5s retry window)
+				// This gives the OS plenty of time to release ports after stopProfiler() completes
 				retryDelay *= 2
 			}
 		}
 
 		if err != nil {
-			logger.Error().Err(err).Msg("Failed to start profiler after all retry attempts; profiling will be disabled until next successful reload")
+			// Check if error is due to port conflict (common in multi-container pods)
+			errMsg := err.Error()
+			if strings.Contains(errMsg, "bind") && strings.Contains(errMsg, "address already in use") {
+				logger.Error().
+					Err(err).
+					Str("suggestion", "Use ephemeral ports (serverPort: 0, pprofPort: 0) for multi-container deployments").
+					Msg("Failed to start profiler - port conflict detected; profiling will be disabled until next successful reload")
+			} else {
+				logger.Error().Err(err).Msg("Failed to start profiler after all retry attempts; profiling will be disabled until next successful reload")
+			}
 			// uc.profiler remains nil - no assignment on failure
 		}
 	} else {
@@ -453,9 +472,12 @@ func (uc *uploadController) startProfiler(ctx context.Context, profiling *sniff.
 // stopProfiler stops the current profiler instance if running
 func (uc *uploadController) stopProfiler(logger *zerolog.Logger) {
 	if uc.profiler != nil {
-		logger.Info().Msg("Stopping profiler...")
-		uc.profiler.Stop() // fully synchronous - no need to sleep
+		logger.Info().Msg("Stopping existing profiler and waiting for ports to be released...")
+		uc.profiler.Stop() // fully synchronous - waits for port release (up to 30s)
 		uc.profiler = nil
+		logger.Info().Msg("Existing profiler stopped and ports released")
+	} else {
+		logger.Debug().Msg("No existing profiler to stop")
 	}
 }
 
