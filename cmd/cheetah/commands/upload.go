@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -459,16 +458,7 @@ func (uc *uploadController) startProfiler(ctx context.Context, profiling *sniff.
 		}
 
 		if err != nil {
-			// Check if error is due to port conflict (common in multi-container pods)
-			errMsg := err.Error()
-			if strings.Contains(errMsg, "bind") && strings.Contains(errMsg, "address already in use") {
-				logger.Error().
-					Err(err).
-					Str("suggestion", "Use ephemeral ports (serverPort: 0, pprofPort: 0) for multi-container deployments").
-					Msg("Failed to start profiler - port conflict detected; profiling will be disabled until next successful reload")
-			} else {
-				logger.Error().Err(err).Msg("Failed to start profiler after all retry attempts; profiling will be disabled until next successful reload")
-			}
+			logger.Error().Err(err).Msg("Failed to start profiler after all retry attempts; profiling will be disabled until next successful reload")
 			// uc.profiler remains nil - no assignment on failure
 		}
 	} else {
