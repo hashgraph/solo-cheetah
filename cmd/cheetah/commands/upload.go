@@ -433,21 +433,28 @@ func (uc *uploadController) startProfiler(ctx context.Context, profiling *sniff.
 			// Failed attempt - Start() already called Stop() internally on failure,
 			// so no need to call it again. Just log and retry.
 
-			logger.Warn().
-				Err(err).
-				Int("attempt", attempt).
-				Int("maxRetries", maxRetries).
-				Dur("next_retry_delay", retryDelay).
-				Msg("Failed to start profiler, retrying...")
-
 			if attempt < maxRetries {
+				logger.Warn().
+					Err(err).
+					Int("attempt", attempt).
+					Int("maxRetries", maxRetries).
+					Dur("next_retry_delay", retryDelay).
+					Msg("Failed to start profiler, retrying...")
+
 				if !sleepWithContext(ctx, retryDelay) {
 					logger.Info().Msg("Context cancelled during profiler retry backoff")
 					return
 				}
+
 				// Exponential backoff: 500ms, 1s, 2s, 4s (total ~7.5s retry window)
 				// This gives the OS plenty of time to release ports after stopProfiler() completes
 				retryDelay *= 2
+			} else {
+				logger.Warn().
+					Err(err).
+					Int("attempt", attempt).
+					Int("maxRetries", maxRetries).
+					Msg("Failed to start profiler on final attempt; no further retries will be performed")
 			}
 		}
 

@@ -796,8 +796,9 @@ func TestSniffer_Start_SnapshotPortAlreadyInUse(t *testing.T) {
 	assert.Contains(t, err.Error(), "failed to bind snapshot server")
 
 	// Verify resources are cleaned up
+	// Note: s.ctx is intentionally NOT cleared because goroutines need ctx.Done()
+	// Only s.cancel is cleared to prevent double-cancel
 	assert.Nil(t, sniffer.cancel, "Context cancel function should be cleaned up")
-	assert.Nil(t, sniffer.ctx, "Context should be cleaned up")
 
 	sniffer.mu.Lock()
 	pprofServer := sniffer.pprofServer

@@ -29,6 +29,7 @@ type Sniffer struct {
 	shutdownWg         sync.WaitGroup // Coordinate shutdown of all components
 	actualSnapshotPort int            // Actual port bound (may differ from config if using port 0)
 	actualPprofPort    int            // Actual port bound (may differ from config if using port 0)
+	stopOnce           sync.Once      // Ensures Stop() runs exactly once, preventing race conditions
 }
 
 func New(opts ProfilingConfig) *Sniffer {
@@ -163,22 +164,24 @@ func (s *Sniffer) Start(ctx context.Context) error {
 }
 
 func (s *Sniffer) Stop() {
-	// Check if already stopped to make Stop() idempotent
-	// If cancel is nil, we've already stopped
-	s.mu.Lock()
-	if s.cancel == nil {
-		s.mu.Unlock()
-		logx.As().Debug().Msg("Sniffer already stopped, skipping")
-		return
-	}
-	s.mu.Unlock()
+	// Use sync.Once to guarantee exactly-once execution, even under concurrent calls
+	// This prevents race conditions where multiple goroutines could pass the nil check
+	// and duplicate shutdown work or access cleared state
+	s.stopOnce.Do(func() {
+		s.doStop()
+	})
+}
 
-	// Store all needed values before clearing state to avoid race conditions
+// doStop performs the actual shutdown logic exactly once
+func (s *Sniffer) doStop() {
+	// Single critical section: read all state, copy to locals, and clear immediately
+	// This prevents any race conditions on s.cancel, s.ctx, or port fields
 	s.mu.Lock()
-	snapshotPort := s.actualSnapshotPort // Use actual bound port, not config port
-	pprofPort := s.actualPprofPort       // Use actual bound port, not config port
-	s.mu.Unlock()
+	cancel := s.cancel
+	snapshotPort := s.actualSnapshotPort
+	pprofPort := s.actualPprofPort
 
+	// Read config values while holding lock
 	var serverHost string
 	var enablePprof bool
 	var timeout time.Duration
@@ -188,15 +191,26 @@ func (s *Sniffer) Stop() {
 		timeout = s.opts.PortReleaseTimeout
 	}
 
-	// Default to 30 seconds if not configured
-	if timeout == 0 {
-		timeout = 30 * time.Second // Default: generous timeout for production reliability
+	// Clear state immediately to prevent re-use (even before unlock)
+	// Note: We don't clear s.ctx because goroutines still need ctx.Done()
+	// We only clear s.cancel to prevent double-cancel panics
+	s.cancel = nil
+	s.pprofServer = nil
+	s.mu.Unlock()
+
+	// Early return if sniffer was never started (cancel == nil)
+	if cancel == nil {
+		logx.As().Debug().Msg("Sniffer never started, skipping shutdown")
+		return
 	}
 
-	// Cancel the context to signal all components to stop
-	if s.cancel != nil {
-		s.cancel()
+	// Default timeout
+	if timeout == 0 {
+		timeout = 5 * time.Second // Default: fast hot reload while handling OS delays
 	}
+
+	// Use local copy of cancel - no more reads of s.cancel (no race!)
+	cancel()
 
 	// Wait for all components to finish shutdown
 	s.shutdownWg.Wait()
@@ -215,11 +229,8 @@ func (s *Sniffer) Stop() {
 		logx.As().Debug().Msg("No ports to verify (sniffer never acquired resources)")
 	}
 
-	// Clear state after shutdown is complete
+	// Final state clear (belt and suspenders - already cleared above)
 	s.mu.Lock()
-	s.pprofServer = nil
-	s.cancel = nil
-	s.ctx = nil
 	s.actualSnapshotPort = 0
 	s.actualPprofPort = 0
 	s.mu.Unlock()
