@@ -448,6 +448,12 @@ func (s *Sniffer) startCapturingStats() error {
 	statsFile := path.Join(s.opts.Directory, "stats.json")
 	maxFileSize := int64(s.opts.MaxSize) * 1024 * 1024
 
+	// Read port numbers under mutex protection to avoid race with Stop()
+	s.mu.Lock()
+	snapshotPort := s.actualSnapshotPort
+	pprofPort := s.actualPprofPort
+	s.mu.Unlock()
+
 	// Track stats capture goroutine for shutdown coordination
 	s.shutdownWg.Add(1)
 	go func() {
@@ -486,6 +492,8 @@ func (s *Sniffer) startCapturingStats() error {
 				}
 
 				l.Debug().
+					Int("snapshot_port", snapshotPort).
+					Int("pprof_port", pprofPort).
 					Uint64("Alloc(MiB)", memStats.AllocMiB).
 					Uint64("HeapAlloc(MiB)", memStats.HeapAllocMiB).
 					Uint64("HeapSys(MiB)", memStats.HeapSysMiB).
