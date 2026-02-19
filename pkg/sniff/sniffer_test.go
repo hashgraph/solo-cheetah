@@ -1091,12 +1091,21 @@ func TestSniffer_ShutdownTimeout_SnapshotServer(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 
 	// Stop should complete successfully within reasonable time
-	start := time.Now()
-	sniffer.Stop()
-	elapsed := time.Since(start)
+	// Run Stop() in goroutine to detect hangs and fail fast
+	done := make(chan time.Duration, 1)
+	go func() {
+		start := time.Now()
+		sniffer.Stop()
+		done <- time.Since(start)
+	}()
 
-	// Should complete reasonably quickly (within a few seconds including port verification)
-	assert.Less(t, elapsed, 10*time.Second, "Stop should complete within reasonable time")
+	select {
+	case elapsed := <-done:
+		// Should complete reasonably quickly (within a few seconds including port verification)
+		assert.Less(t, elapsed, 10*time.Second, "Stop should complete within reasonable time")
+	case <-time.After(15 * time.Second):
+		t.Fatal("Stop() hung and did not complete within 15 seconds")
+	}
 }
 
 // TestSniffer_ShutdownTimeout_PprofServer verifies that pprof server shutdown
@@ -1127,12 +1136,21 @@ func TestSniffer_ShutdownTimeout_PprofServer(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 
 	// Stop should complete successfully within reasonable time
-	start := time.Now()
-	sniffer.Stop()
-	elapsed := time.Since(start)
+	// Run Stop() in goroutine to detect hangs and fail fast
+	done := make(chan time.Duration, 1)
+	go func() {
+		start := time.Now()
+		sniffer.Stop()
+		done <- time.Since(start)
+	}()
 
-	// Should complete reasonably quickly (within a few seconds including port verification)
-	assert.Less(t, elapsed, 10*time.Second, "Stop should complete within reasonable time")
+	select {
+	case elapsed := <-done:
+		// Should complete reasonably quickly (within a few seconds including port verification)
+		assert.Less(t, elapsed, 10*time.Second, "Stop should complete within reasonable time")
+	case <-time.After(15 * time.Second):
+		t.Fatal("Stop() hung and did not complete within 15 seconds")
+	}
 }
 
 // TestSniffer_GracefulShutdown_Success verifies successful graceful shutdown
@@ -1287,25 +1305,45 @@ func TestSniffer_ShutdownWithActiveConnections(t *testing.T) {
 	err = sniffer.Start(ctx)
 	require.NoError(t, err)
 
+	// Give the sniffer a brief moment to start the snapshot server
 	time.Sleep(100 * time.Millisecond)
+
+	// Channel to signal when a connection has been successfully established
+	connEstablished := make(chan struct{})
 
 	// Make a request to the snapshot server to simulate active connection
 	go func() {
-		// Use DialTimeout and properly close connection to avoid leaking file descriptors
-		conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", snapshotPort), 1*time.Second)
-		if err != nil {
-			// Connection may fail if server shuts down before dial completes, which is fine
-			return
+		// Retry dialing for a short window in case the server is not yet ready
+		deadline := time.Now().Add(2 * time.Second)
+		for {
+			// Use DialTimeout and properly close connection to avoid leaking file descriptors
+			conn, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", snapshotPort), 200*time.Millisecond)
+			if err == nil {
+				// Signal that we have an active connection
+				close(connEstablished)
+				defer conn.Close()
+				// Keep connection open briefly to simulate active connection during shutdown
+				time.Sleep(50 * time.Millisecond)
+				return
+			}
+			if time.Now().After(deadline) {
+				// Could not establish a connection within the deadline; give up
+				return
+			}
+			// Back off briefly before retrying
+			time.Sleep(20 * time.Millisecond)
 		}
-		defer conn.Close()
-		// Keep connection open briefly to simulate active connection during shutdown
-		time.Sleep(50 * time.Millisecond)
 	}()
 
-	// Small delay to let connection attempt start
-	time.Sleep(10 * time.Millisecond)
+	// Wait until we know we have an active connection or time out
+	select {
+	case <-connEstablished:
+		// Proceed with shutdown while connection is active
+	case <-time.After(3 * time.Second):
+		t.Fatalf("failed to establish active connection to snapshot server")
+	}
 
-	// Shutdown should still complete successfully
+	// Shutdown should still complete successfully even with active connection
 	start := time.Now()
 	sniffer.Stop()
 	elapsed := time.Since(start)
