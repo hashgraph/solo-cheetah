@@ -19,14 +19,16 @@ import (
 )
 
 type Sniffer struct {
-	opts             *ProfilingConfig
-	nextRotationHour *time.Time
-	lastSnapshot     *Stats
-	ctx              context.Context
-	cancel           context.CancelFunc
-	mu               sync.Mutex
-	pprofServer      *http.Server   // Add reference for proper shutdown
-	shutdownWg       sync.WaitGroup // Coordinate shutdown of all components
+	opts               *ProfilingConfig
+	nextRotationHour   *time.Time
+	lastSnapshot       *Stats
+	ctx                context.Context
+	cancel             context.CancelFunc
+	mu                 sync.Mutex
+	pprofServer        *http.Server   // Add reference for proper shutdown
+	shutdownWg         sync.WaitGroup // Coordinate shutdown of all components
+	actualSnapshotPort int            // Actual port bound (may differ from config if using port 0)
+	actualPprofPort    int            // Actual port bound (may differ from config if using port 0)
 }
 
 func New(opts ProfilingConfig) *Sniffer {
@@ -86,7 +88,9 @@ func (s *Sniffer) Start(ctx context.Context) error {
 			return fmt.Errorf("failed to bind pprof server to %s: %w", pprofAddr, err)
 		}
 
+		// Store actual bound port (important for ephemeral port 0)
 		s.mu.Lock()
+		s.actualPprofPort = listener.Addr().(*net.TCPAddr).Port
 		s.pprofServer = &http.Server{
 			Addr: pprofAddr,
 			// Use default pprof handlers
@@ -151,13 +155,15 @@ func (s *Sniffer) Start(ctx context.Context) error {
 }
 
 func (s *Sniffer) Stop() {
-	// Store all needed config values before clearing state to avoid race conditions
-	var snapshotPort, pprofPort int
+	// Store all needed values before clearing state to avoid race conditions
+	s.mu.Lock()
+	snapshotPort := s.actualSnapshotPort // Use actual bound port, not config port
+	pprofPort := s.actualPprofPort       // Use actual bound port, not config port
+	s.mu.Unlock()
+
 	var serverHost string
 	var enablePprof bool
 	if s.opts != nil {
-		snapshotPort = s.opts.ServerPort
-		pprofPort = s.opts.PprofPort
 		serverHost = s.opts.ServerHost
 		enablePprof = s.opts.EnablePprofServer
 	}
@@ -180,6 +186,8 @@ func (s *Sniffer) Stop() {
 	s.pprofServer = nil
 	s.cancel = nil
 	s.ctx = nil
+	s.actualSnapshotPort = 0
+	s.actualPprofPort = 0
 	s.mu.Unlock()
 
 	logx.As().Debug().Msg("Sniffer shutdown completed")
@@ -278,6 +286,11 @@ func (s *Sniffer) startSnapshotServer() error {
 	if err != nil {
 		return fmt.Errorf("failed to bind snapshot server to %s: %w", serverURL, err)
 	}
+
+	// Store actual bound port (important for ephemeral port 0)
+	s.mu.Lock()
+	s.actualSnapshotPort = listener.Addr().(*net.TCPAddr).Port
+	s.mu.Unlock()
 
 	// Track snapshot server goroutines for shutdown coordination
 	s.shutdownWg.Add(1)
