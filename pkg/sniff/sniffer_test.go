@@ -262,6 +262,40 @@ func TestSniffer_Stop_BeforeStart(t *testing.T) {
 	})
 }
 
+func TestSniffer_CanRestartAfterStop(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	config := ProfilingConfig{
+		Enabled:            true,
+		Interval:           "100ms",
+		Directory:          tmpDir,
+		ServerHost:         "127.0.0.1",
+		ServerPort:         0,
+		EnablePprofServer:  false,
+		FileLogging:        false,
+		MaxSize:            1,
+		PortReleaseTimeout: testPortReleaseTimeout,
+	}
+
+	sniffer := New(config)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	// First Start() should succeed
+	err := sniffer.Start(ctx)
+	assert.NoError(t, err)
+
+	// Stop the sniffer
+	sniffer.Stop()
+
+	// Second Start() should also succeed - Sniffer is reusable!
+	err = sniffer.Start(ctx)
+	assert.NoError(t, err, "Sniffer should be reusable after Stop()")
+
+	// Clean up
+	sniffer.Stop()
+}
+
 func TestSniffer_MultipleInstances(t *testing.T) {
 	tmpDir1 := t.TempDir()
 	tmpDir2 := t.TempDir()
@@ -796,8 +830,6 @@ func TestSniffer_Start_SnapshotPortAlreadyInUse(t *testing.T) {
 	assert.Contains(t, err.Error(), "failed to bind snapshot server")
 
 	// Verify resources are cleaned up
-	// Note: s.ctx is intentionally NOT cleared because goroutines need ctx.Done()
-	// Only s.cancel is cleared to prevent double-cancel
 	assert.Nil(t, sniffer.cancel, "Context cancel function should be cleaned up")
 
 	sniffer.mu.Lock()

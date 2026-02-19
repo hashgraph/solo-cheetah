@@ -407,20 +407,17 @@ func (uc *uploadController) startProfiler(ctx context.Context, profiling *sniff.
 
 	// start profiling with new configuration if enabled
 	if profiling != nil && profiling.Enabled {
+		// Create a single Sniffer instance and retry starting it
+		// Sniffer is now reusable - Stop() clears resources, Start() reinitializes
+		sniffer := sniff.New(*profiling)
+
 		// Retry profiling start with context-aware backoff
-		// Even though stopProfiler() waits for port release, there can be edge cases:
-		// - OS-level delays in actually releasing the port after listener.Close()
-		// - Race conditions between verification and actual availability
-		// - Port conflicts with other processes
-		// So we use generous retry delays and attempts to ensure reliability
-		maxRetries := 5
-		retryDelay := 500 * time.Millisecond // Start with 500ms (OS usually releases within this time)
+		// Retries handle edge cases like brief OS-level delays in port release
+		maxRetries := 2
+		retryDelay := 1 * time.Second
 		var err error
 
 		for attempt := 1; attempt <= maxRetries; attempt++ {
-			// Create fresh sniffer instance for each attempt to avoid non-idempotent Start() issues
-			sniffer := sniff.New(*profiling)
-
 			err = sniffer.Start(ctx)
 			if err == nil {
 				// Success - assign to controller and exit
@@ -430,30 +427,21 @@ func (uc *uploadController) startProfiler(ctx context.Context, profiling *sniff.
 			}
 
 			// Failed attempt - Start() already called Stop() internally on failure,
-			// so no need to call it again. Just log and retry.
+			// clearing resources. We can retry with the same instance.
+
+			logger.Warn().
+				Err(err).
+				Int("attempt", attempt).
+				Int("maxRetries", maxRetries).
+				Dur("next_retry_delay", retryDelay).
+				Msg("Failed to start profiler, retrying...")
 
 			if attempt < maxRetries {
-				logger.Warn().
-					Err(err).
-					Int("attempt", attempt).
-					Int("maxRetries", maxRetries).
-					Dur("next_retry_delay", retryDelay).
-					Msg("Failed to start profiler, retrying...")
-
 				if !sleepWithContext(ctx, retryDelay) {
 					logger.Info().Msg("Context cancelled during profiler retry backoff")
 					return
 				}
-
-				// Exponential backoff: 500ms, 1s, 2s, 4s (total ~7.5s retry window)
-				// This gives the OS plenty of time to release ports after stopProfiler() completes
-				retryDelay *= 2
-			} else {
-				logger.Warn().
-					Err(err).
-					Int("attempt", attempt).
-					Int("maxRetries", maxRetries).
-					Msg("Failed to start profiler on final attempt; no further retries will be performed")
+				retryDelay *= 2 // 1s → 2s (total retry window: ~3s)
 			}
 		}
 
