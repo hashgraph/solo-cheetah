@@ -99,11 +99,19 @@ func (s *Sniffer) Start(ctx context.Context) error {
 		server := s.pprofServer // Get reference while holding lock
 		s.mu.Unlock()
 
+		logx.As().Info().
+			Int("configured_port", s.opts.PprofPort).
+			Int("actual_port", s.actualPprofPort).
+			Str("address", listener.Addr().String()).
+			Msg("Pprof server bound to port")
+
 		// Track pprof server goroutines for shutdown coordination
 		s.shutdownWg.Add(1)
 		go func() {
 			defer s.shutdownWg.Done()
-			logx.As().Info().Msg(fmt.Sprintf("Starting pprof server on %s", pprofAddr))
+			logx.As().Info().
+				Int("actual_port", s.actualPprofPort).
+				Msg(fmt.Sprintf("Starting pprof server on %s", listener.Addr().String()))
 			// Use Serve() with pre-opened listener to avoid race condition
 			if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				logx.As().Error().Err(err).Msg("pprof server failed")
@@ -326,11 +334,19 @@ func (s *Sniffer) startSnapshotServer() error {
 	s.actualSnapshotPort = listener.Addr().(*net.TCPAddr).Port
 	s.mu.Unlock()
 
+	logx.As().Info().
+		Int("configured_port", s.opts.ServerPort).
+		Int("actual_port", s.actualSnapshotPort).
+		Str("address", listener.Addr().String()).
+		Msg("Snapshot server bound to port")
+
 	// Track snapshot server goroutines for shutdown coordination
 	s.shutdownWg.Add(1)
 	go func() {
 		defer s.shutdownWg.Done()
-		logx.As().Info().Msg(fmt.Sprintf("Starting snapshot server on %s", serverURL))
+		logx.As().Info().
+			Int("actual_port", s.actualSnapshotPort).
+			Msg(fmt.Sprintf("Starting snapshot server on %s", listener.Addr().String()))
 		// Use Serve() with pre-opened listener to avoid race condition
 		if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
 			logx.As().Error().Err(err).Msg("snapshot server failed")
