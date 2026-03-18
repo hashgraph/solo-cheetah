@@ -3,9 +3,12 @@ package storage
 import (
 	"context"
 	"crypto/md5"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
+	"strings"
+	"time"
 
 	"gocloud.dev/blob"
 	// Register blob drivers for URL-based bucket opening.
@@ -16,6 +19,7 @@ import (
 	_ "gocloud.dev/blob/azureblob"
 	_ "gocloud.dev/blob/gcsblob"
 	_ "gocloud.dev/blob/s3blob"
+	"gocloud.dev/gcerrors"
 
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/internal/core"
@@ -74,6 +78,9 @@ func (b *blobHandler) syncWithBlob(ctx context.Context, src, objectName string) 
 
 	// Check if object already exists with same checksum
 	attrs, err := b.client.Attributes(ctx, objectName)
+	if err != nil && gcerrors.Code(err) != gcerrors.NotFound {
+		return nil, fmt.Errorf("failed to check existing object %q: %w", objectName, err)
+	}
 	if err == nil && fmt.Sprintf("%x", attrs.MD5) == localChecksum {
 		logx.As().Info().
 			Str("id", b.Info()).
@@ -98,8 +105,13 @@ func (b *blobHandler) syncWithBlob(ctx context.Context, src, objectName string) 
 	}
 	defer f.Close()
 
+	md5Bytes, err := hex.DecodeString(localChecksum)
+	if err != nil {
+		return nil, fmt.Errorf("failed to decode local checksum: %w", err)
+	}
+
 	w, err := b.client.NewWriter(ctx, objectName, &blob.WriterOptions{
-		ContentMD5: nil, // let the provider compute it
+		ContentMD5: md5Bytes,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create blob writer: %w", err)
@@ -153,21 +165,39 @@ func (b *blobHandler) syncWithBlob(ctx context.Context, src, objectName string) 
 	}, nil
 }
 
-// Initialize verifies the bucket is accessible.
+// Initialize verifies the bucket is accessible, retrying up to maxAttempts with 1s delay.
 func (b *blobHandler) Initialize(ctx context.Context, maxAttempts int) error {
-	// Verify connectivity by checking if the bucket is accessible
-	_, err := b.client.Exists(ctx, ".cheetah-probe")
-	if err != nil {
-		return fmt.Errorf("failed to verify blob bucket connectivity: %w", err)
+	var err error
+	for i := 0; i < maxAttempts; i++ {
+		_, err = b.client.Exists(ctx, ".cheetah-probe")
+		if err == nil {
+			logx.As().Info().
+				Str("id", b.Info()).
+				Str("storage_type", b.Type()).
+				Str("url", b.blobConfig.URL).
+				Int("attempt", i).
+				Msg("Blob storage handler initialized successfully")
+			return nil
+		}
+
+		logx.As().Warn().
+			Str("id", b.Info()).
+			Str("storage_type", b.Type()).
+			Int("attempt", i).
+			Int("max_attempts", maxAttempts).
+			Err(err).
+			Msg("Blob bucket not accessible, retrying in 1s...")
+
+		core.ApplyDelay(ctx, time.Second)
+
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("context cancelled during blob initialization: %w", ctx.Err())
+		default:
+		}
 	}
 
-	logx.As().Info().
-		Str("id", b.Info()).
-		Str("storage_type", b.Type()).
-		Str("url", b.blobConfig.URL).
-		Msg("Blob storage handler initialized successfully")
-
-	return nil
+	return fmt.Errorf("failed to verify blob bucket connectivity after %d attempts: %w", maxAttempts, err)
 }
 
 // NewBlob creates a new cloud storage handler using gocloud.dev/blob.
@@ -191,14 +221,19 @@ func (b *blobHandler) Initialize(ctx context.Context, maxAttempts int) error {
 //   - core.Storage: Initialized blob storage handler
 //   - error: Any error during initialization
 func NewBlob(id string, blobConfig config.BlobConfig, rootDir string) (core.Storage, error) {
+	if err := config.ValidateBlobConfig(blobConfig); err != nil {
+		return nil, fmt.Errorf("invalid blob configuration: %w", err)
+	}
+
 	bucket, err := blob.OpenBucket(context.Background(), blobConfig.URL)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open blob bucket %q: %w", blobConfig.URL, err)
 	}
 
-	// Apply prefix if configured
+	// Apply prefix if configured — normalize to avoid double slashes
 	if blobConfig.Prefix != "" {
-		bucket = blob.PrefixedBucket(bucket, blobConfig.Prefix+"/")
+		prefix := strings.TrimRight(blobConfig.Prefix, "/") + "/"
+		bucket = blob.PrefixedBucket(bucket, prefix)
 	}
 
 	storageType := TypeBlob

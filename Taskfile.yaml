@@ -98,6 +98,7 @@ tasks:
   setup:minio:
     desc: "Create MinIO buckets for e2e tests (requires MinIO running on localhost:9000)"
     cmds:
+      - "docker network inspect cheetah >/dev/null 2>&1 || docker network create cheetah"
       - "docker run --rm --network=cheetah --entrypoint sh minio/mc -c 'mc alias set cheetah-local http://minio:9000 solo-cheetah changeme && mc mb --ignore-existing cheetah-local/cheetah && mc mb --ignore-existing cheetah-local/cheetah-s3 && mc mb --ignore-existing cheetah-local/cheetah-gcs'"
 
   run:image:

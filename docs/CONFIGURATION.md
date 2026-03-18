@@ -319,33 +319,6 @@ export BLOB_URL="s3://my-bucket?region=us-east-1"
 export BLOB_PREFIX="streams/record-streams"
 ```
 
-#### Blob Storage (Multicloud via go-cloud)
-
-The `blob` backend uses [go-cloud](https://github.com/google/go-cloud) to provide a unified interface for AWS S3, Google Cloud Storage, and Azure Blob Storage. It supports workload identity natively (EKS IRSA, GKE Workload Identity, Azure Managed Identity).
-
-```yaml
-storage:
-  blob:
-    enabled: true
-    url: "s3://my-bucket?region=us-east-1"   # AWS S3
-    # url: "gs://my-bucket"                  # Google Cloud Storage
-    # url: "azblob://my-container"           # Azure Blob Storage
-    prefix: data/
-```
-
-**URL Schemes:**
-- `s3://bucket?region=us-east-1` — AWS S3
-- `gs://bucket` — Google Cloud Storage
-- `azblob://container` — Azure Blob Storage
-
-**Authentication:**
-Credentials are resolved automatically via each provider's default chain:
-- **AWS**: IRSA → EC2 instance profile → env vars → shared credentials
-- **GCP**: Workload Identity → ADC → service account key
-- **Azure**: Managed Identity → Workload Identity → env vars → CLI
-
-No `accessKey`/`secretKey` needed when using workload identity.
-
 ### Multiple Pipelines
 Run multiple pipelines simultaneously.
 

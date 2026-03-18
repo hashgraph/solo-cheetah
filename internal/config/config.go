@@ -355,7 +355,7 @@ func initializeNestedStructs(cfg *Config) {
 // overridePipelineConfigWithEnvVars overrides pipeline configuration values with environment variables.
 // We need this because currently viper won't override the array configuration elements using the env vars.
 func overridePipelineConfigWithEnvVars(cfg *Config) error {
-	if cfg.Pipelines != nil && len(cfg.Pipelines) > 0 {
+	if len(cfg.Pipelines) > 0 {
 		for _, pipeline := range cfg.Pipelines {
 
 			// set boolean fields using well-defined env vars

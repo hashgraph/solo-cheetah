@@ -38,7 +38,7 @@ func (h *s3TestHandler) loadConfig() error {
 	return nil
 }
 
-func (h *s3TestHandler) initClient(t *testing.T, bucketConfig *config.BucketConfig, retryConfig *config.RetryConfig) error {
+func (h *s3TestHandler) initClient(_ *testing.T, bucketConfig *config.BucketConfig, retryConfig *config.RetryConfig) error {
 	h.bucketConfig = bucketConfig
 	h.retryConfig = retryConfig
 
