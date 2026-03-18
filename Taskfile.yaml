@@ -96,7 +96,7 @@ tasks:
       - "docker run --network=cheetah --rm -p 9000:9000 -p 9001:9001 --name minio -e \"MINIO_ROOT_USER=solo-cheetah\" -e \"MINIO_ROOT_PASSWORD=changeme\" minio/minio server /data --console-address :9001"
 
   setup:minio:
-    desc: "Create MinIO buckets for e2e tests (requires MinIO running on localhost:9000)"
+    desc: "Create MinIO buckets for e2e tests (requires MinIO started via task run:minio-local)"
     cmds:
       - "docker network inspect cheetah >/dev/null 2>&1 || docker network create cheetah"
       - "docker run --rm --network=cheetah --entrypoint sh minio/mc -c 'mc alias set cheetah-local http://minio:9000 solo-cheetah changeme && mc mb --ignore-existing cheetah-local/cheetah && mc mb --ignore-existing cheetah-local/cheetah-s3 && mc mb --ignore-existing cheetah-local/cheetah-gcs'"

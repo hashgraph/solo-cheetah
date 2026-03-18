@@ -167,6 +167,10 @@ func (b *blobHandler) syncWithBlob(ctx context.Context, src, objectName string) 
 
 // Initialize verifies the bucket is accessible, retrying up to maxAttempts with 1s delay.
 func (b *blobHandler) Initialize(ctx context.Context, maxAttempts int) error {
+	if maxAttempts <= 0 {
+		return fmt.Errorf("blob initialization requires at least 1 attempt; got %d", maxAttempts)
+	}
+
 	var err error
 	for i := 0; i < maxAttempts; i++ {
 		_, err = b.client.Exists(ctx, ".cheetah-probe")
@@ -220,12 +224,12 @@ func (b *blobHandler) Initialize(ctx context.Context, maxAttempts int) error {
 // Returns:
 //   - core.Storage: Initialized blob storage handler
 //   - error: Any error during initialization
-func NewBlob(id string, blobConfig config.BlobConfig, rootDir string) (core.Storage, error) {
+func NewBlob(ctx context.Context, id string, blobConfig config.BlobConfig, rootDir string) (core.Storage, error) {
 	if err := config.ValidateBlobConfig(blobConfig); err != nil {
 		return nil, fmt.Errorf("invalid blob configuration: %w", err)
 	}
 
-	bucket, err := blob.OpenBucket(context.Background(), blobConfig.URL)
+	bucket, err := blob.OpenBucket(ctx, blobConfig.URL)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open blob bucket %q: %w", blobConfig.URL, err)
 	}

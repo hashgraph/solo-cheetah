@@ -673,7 +673,7 @@ func (uc *uploadController) prepareProcessors(ctx context.Context, pc config.Pip
 		}
 
 		if pc.Processor.Storage.Blob.Enabled {
-			b, err := storage.NewBlob(fmt.Sprintf("blob-%d-%s", i, pc.Name),
+			b, err := storage.NewBlob(ctx, fmt.Sprintf("blob-%d-%s", i, pc.Name),
 				*pc.Processor.Storage.Blob, pc.Scanner.Directory)
 			if err != nil {
 				return nil, fmt.Errorf("failed to create Blob storage: %w", err)

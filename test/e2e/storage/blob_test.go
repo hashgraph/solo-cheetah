@@ -41,7 +41,7 @@ func TestBlob_Put(t *testing.T) {
 		Prefix:  prefix,
 	}
 
-	handler, err := storage.NewBlob("blob-1", blobCfg, filesDir)
+	handler, err := storage.NewBlob(context.Background(), "blob-1", blobCfg, filesDir)
 	require.NoError(t, err)
 
 	err = handler.Initialize(context.Background(), 1)
