@@ -43,9 +43,10 @@ solo-cheetah/
 │   │   └── scanner.go      # File discovery, batch processing
 │   └── storage/            # Storage backends
 │       ├── handler.go      # Storage interface
-│       ├── s3.go          # AWS S3 / MinIO support
+│       ├── s3.go          # AWS S3 / MinIO support (deprecated)
+│       ├── blob.go        # Multicloud via go-cloud (S3, GCS, Azure) ⭐ Recommended
 │       ├── local_dir.go   # Local directory storage
-│       └── (gcs.go future) # Google Cloud Storage
+│       └── const.go       # Storage type constants
 ├── pkg/                    # Public libraries (reusable)
 │   ├── fsx/               # File system utilities
 │   ├── logx/              # Logging wrapper (uber-go/zap)
@@ -401,9 +402,11 @@ type Handler interface {
 ```
 
 **Implementations**:
-- `s3.go` - AWS S3 and S3-compatible (MinIO, Wasabi, etc.)
+- `blob.go` - Multicloud via go-cloud (S3, GCS, Azure Blob) with workload identity ⭐ **Recommended**
+- `s3.go` - AWS S3 and S3-compatible (MinIO, Wasabi, etc.) ⚠️ **Deprecated**
 - `local_dir.go` - Local directory (for backup/testing)
-- Future: `gcs.go` - Google Cloud Storage
+
+> **Note**: The `s3.go` handler (also used for GCS via S3-compatible API) is deprecated. New integrations should use `blob.go`.
 
 ### 5. Logging Implementation
 
@@ -770,8 +773,9 @@ Before submitting changes:
 - **spf13/cobra** - CLI framework
 - **spf13/viper** - Configuration management
 - **uber-go/zap** - Structured logging
-- **aws/aws-sdk-go** - S3 integration
-- **minio/minio-go** - MinIO client
+- **aws/aws-sdk-go** - S3 integration (deprecated path)
+- **minio/minio-go** - MinIO client (deprecated path)
+- **gocloud.dev** - Multicloud blob storage (S3, GCS, Azure)
 - **stretchr/testify** - Testing assertions
 
 ### Dependency Management

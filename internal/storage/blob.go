@@ -1,0 +1,219 @@
+package storage
+
+import (
+	"context"
+	"crypto/md5"
+	"fmt"
+	"io"
+	"os"
+
+	"gocloud.dev/blob"
+	// Register blob drivers for URL-based bucket opening.
+	// Each import enables the corresponding cloud provider's blob storage support:
+	// - s3blob: AWS S3 (supports IRSA, instance profiles, static credentials)
+	// - gcsblob: Google Cloud Storage (supports Workload Identity, ADC, service account keys)
+	// - azureblob: Azure Blob Storage (supports Managed Identity, workload identity, connection strings)
+	_ "gocloud.dev/blob/azureblob"
+	_ "gocloud.dev/blob/gcsblob"
+	_ "gocloud.dev/blob/s3blob"
+
+	"golang.hedera.com/solo-cheetah/internal/config"
+	"golang.hedera.com/solo-cheetah/internal/core"
+	"golang.hedera.com/solo-cheetah/pkg/fsx"
+	"golang.hedera.com/solo-cheetah/pkg/logx"
+)
+
+// blobClient abstracts gocloud.dev/blob.Bucket operations for testing.
+type blobClient interface {
+	Exists(ctx context.Context, key string) (bool, error)
+	Attributes(ctx context.Context, key string) (*blob.Attributes, error)
+	NewWriter(ctx context.Context, key string, opts *blob.WriterOptions) (*blob.Writer, error)
+	Close() error
+}
+
+// blobBucketWrapper wraps *blob.Bucket to implement blobClient.
+type blobBucketWrapper struct {
+	bucket *blob.Bucket
+}
+
+func (w *blobBucketWrapper) Exists(ctx context.Context, key string) (bool, error) {
+	return w.bucket.Exists(ctx, key)
+}
+
+func (w *blobBucketWrapper) Attributes(ctx context.Context, key string) (*blob.Attributes, error) {
+	return w.bucket.Attributes(ctx, key)
+}
+
+func (w *blobBucketWrapper) NewWriter(ctx context.Context, key string, opts *blob.WriterOptions) (*blob.Writer, error) {
+	return w.bucket.NewWriter(ctx, key, opts)
+}
+
+func (w *blobBucketWrapper) Close() error {
+	return w.bucket.Close()
+}
+
+type blobHandler struct {
+	*handler
+	client     blobClient
+	blobConfig config.BlobConfig
+}
+
+// syncWithBlob uploads a file to the cloud bucket. Skips upload if the file already exists with the same MD5.
+func (b *blobHandler) syncWithBlob(ctx context.Context, src, objectName string) (*core.UploadInfo, error) {
+	logx.As().Info().
+		Str("id", b.Info()).
+		Str("src", src).
+		Str("object", objectName).
+		Str("storage_type", b.Type()).
+		Msg("Attempting to sync file with blob storage")
+
+	localChecksum, err := fsx.FileMD5(src)
+	if err != nil {
+		return nil, fmt.Errorf("failed to calculate local checksum: %w", err)
+	}
+
+	// Check if object already exists with same checksum
+	attrs, err := b.client.Attributes(ctx, objectName)
+	if err == nil && fmt.Sprintf("%x", attrs.MD5) == localChecksum {
+		logx.As().Info().
+			Str("id", b.Info()).
+			Str("src", src).
+			Str("object", objectName).
+			Str("md5", localChecksum).
+			Msg("File already exists in bucket, skipping upload")
+		return &core.UploadInfo{
+			Src:          src,
+			Dest:         objectName,
+			ChecksumType: "md5",
+			Checksum:     localChecksum,
+			Size:         attrs.Size,
+			LastModified: attrs.ModTime,
+		}, nil
+	}
+
+	// Upload the file
+	f, err := os.Open(src)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open source file: %w", err)
+	}
+	defer f.Close()
+
+	w, err := b.client.NewWriter(ctx, objectName, &blob.WriterOptions{
+		ContentMD5: nil, // let the provider compute it
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to create blob writer: %w", err)
+	}
+
+	h := md5.New()
+	written, err := io.Copy(io.MultiWriter(w, h), f)
+	if err != nil {
+		// Attempt to close writer to clean up any partial upload before returning error
+		_ = w.Close()
+		return nil, fmt.Errorf("failed to write to blob: %w", err)
+	}
+
+	if err := w.Close(); err != nil {
+		return nil, fmt.Errorf("failed to close blob writer: %w", err)
+	}
+
+	uploadedMD5 := fmt.Sprintf("%x", h.Sum(nil))
+	if uploadedMD5 != localChecksum {
+		// Re-check in case file changed during upload
+		latestChecksum, err := fsx.FileMD5(src)
+		if err != nil {
+			return nil, fmt.Errorf("failed to recalculate local checksum: %w", err)
+		}
+		if uploadedMD5 != latestChecksum {
+			return nil, fmt.Errorf("checksum mismatch after upload: expected %s, got %s", latestChecksum, uploadedMD5)
+		}
+	}
+
+	localInfo, err := os.Stat(src)
+	if err != nil {
+		return nil, fmt.Errorf("failed to stat source file: %w", err)
+	}
+
+	logx.As().Info().
+		Str("id", b.Info()).
+		Str("src", src).
+		Str("object", objectName).
+		Str("checksum", uploadedMD5).
+		Str("storage_type", b.Type()).
+		Str("size", fmt.Sprintf("%d bytes", written)).
+		Msg("File uploaded successfully to blob storage")
+
+	return &core.UploadInfo{
+		Src:          src,
+		Dest:         objectName,
+		ChecksumType: "md5",
+		Checksum:     uploadedMD5,
+		Size:         written,
+		LastModified: localInfo.ModTime(),
+	}, nil
+}
+
+// Initialize verifies the bucket is accessible.
+func (b *blobHandler) Initialize(ctx context.Context, maxAttempts int) error {
+	// Verify connectivity by checking if the bucket is accessible
+	_, err := b.client.Exists(ctx, ".cheetah-probe")
+	if err != nil {
+		return fmt.Errorf("failed to verify blob bucket connectivity: %w", err)
+	}
+
+	logx.As().Info().
+		Str("id", b.Info()).
+		Str("storage_type", b.Type()).
+		Str("url", b.blobConfig.URL).
+		Msg("Blob storage handler initialized successfully")
+
+	return nil
+}
+
+// NewBlob creates a new cloud storage handler using gocloud.dev/blob.
+//
+// The URL scheme determines the cloud provider:
+//   - "s3://bucket-name?region=us-east-1" for AWS S3
+//   - "gs://bucket-name" for Google Cloud Storage
+//   - "azblob://container-name" for Azure Blob Storage
+//
+// Credentials are resolved automatically via each provider's default chain:
+//   - AWS: IRSA → EC2 instance profile → env vars → shared credentials
+//   - GCP: Workload Identity → ADC → service account key
+//   - Azure: Managed Identity → Workload Identity → env vars → CLI
+//
+// Parameters:
+//   - id: Unique identifier for this storage handler
+//   - blobConfig: Blob configuration (URL, prefix)
+//   - rootDir: Root directory for calculating relative paths
+//
+// Returns:
+//   - core.Storage: Initialized blob storage handler
+//   - error: Any error during initialization
+func NewBlob(id string, blobConfig config.BlobConfig, rootDir string) (core.Storage, error) {
+	bucket, err := blob.OpenBucket(context.Background(), blobConfig.URL)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open blob bucket %q: %w", blobConfig.URL, err)
+	}
+
+	// Apply prefix if configured
+	if blobConfig.Prefix != "" {
+		bucket = blob.PrefixedBucket(bucket, blobConfig.Prefix+"/")
+	}
+
+	storageType := TypeBlob
+	b := &blobHandler{
+		handler: &handler{
+			id:          id,
+			storageType: storageType,
+			pathPrefix:  "",
+			rootDir:     rootDir,
+		},
+		client:     &blobBucketWrapper{bucket: bucket},
+		blobConfig: blobConfig,
+	}
+
+	b.handler.syncFile = b.syncWithBlob
+
+	return b, nil
+}

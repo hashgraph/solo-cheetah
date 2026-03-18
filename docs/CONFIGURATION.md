@@ -214,7 +214,10 @@ storage:
     mode: 0755               # Directory permissions (octal)
 ```
 
-#### Amazon S3 Storage
+#### Amazon S3 Storage ⚠️ Deprecated
+
+> **Deprecated**: Use [Blob Storage](#blob-storage-multicloud-via-go-cloud) instead for S3 support with workload identity.
+
 ```yaml
 storage:
   s3:
@@ -231,7 +234,10 @@ storage:
 - Set: `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_ENDPOINT`
 - Or configure in the config file with `accessKey` and `secretKey` fields
 
-#### Google Cloud Storage (GCS)
+#### Google Cloud Storage (GCS) ⚠️ Deprecated
+
+> **Deprecated**: Use [Blob Storage](#blob-storage-multicloud-via-go-cloud) instead for GCS support with workload identity.
+
 ```yaml
 storage:
   gcs:
@@ -244,6 +250,101 @@ storage:
 **GCS Authentication**:
 - Provide service account JSON file
 - Or use application default credentials
+
+#### Blob Storage (Multicloud via go-cloud)
+
+The `blob` backend uses [go-cloud](https://github.com/google/go-cloud) to provide a unified interface for AWS S3, Google Cloud Storage, and Azure Blob Storage with native workload identity support (EKS IRSA, GKE Workload Identity, Azure Managed Identity).
+
+```yaml
+storage:
+  blob:
+    enabled: true
+    url: "s3://my-bucket?region=us-east-1"   # AWS S3
+    # url: "gs://my-bucket"                  # Google Cloud Storage
+    # url: "azblob://my-container"           # Azure Blob Storage
+    prefix: data/
+```
+
+**URL Schemes:**
+- `s3://bucket?region=us-east-1` — AWS S3
+- `gs://bucket` — Google Cloud Storage
+- `azblob://container` — Azure Blob Storage
+
+**S3 URL Parameters:**
+
+Region, endpoint, and other S3 options are passed as URL query parameters:
+
+| Parameter | Description | Example |
+|-----------|-------------|---------|
+| `region` | AWS region | `s3://bucket?region=us-west-2` |
+| `endpoint` | Custom endpoint (MinIO, etc.) | `s3://bucket?endpoint=http://localhost:9000&hostname_immutable=true` |
+| `profile` | AWS shared config profile | `s3://bucket?profile=staging` |
+| `hostname_immutable` | Fix endpoint hostname | `s3://bucket?endpoint=http://minio:9000&hostname_immutable=true` |
+| `use_path_style` | Path-style URLs (required for MinIO) | `s3://bucket?use_path_style=true` |
+| `disable_https` | Disable HTTPS | `s3://bucket?disable_https=true` |
+| `dualstack` | Enable IPv4+IPv6 | `s3://bucket?dualstack=true` |
+| `fips` | Use FIPS endpoints | `s3://bucket?fips=true` |
+
+**Azure URL Parameters:**
+
+| Parameter | Description | Example |
+|-----------|-------------|---------|
+| `storage_account` | Storage account name | `azblob://container?storage_account=myaccount` |
+
+**Authentication:**
+
+Credentials are resolved automatically via each provider's default chain — no `accessKey`/`secretKey` fields needed:
+
+| Provider | Credential Chain |
+|----------|------------------|
+| **AWS** | IRSA → EC2 instance profile → `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` → `~/.aws/credentials` |
+| **GCP** | Workload Identity → `GOOGLE_APPLICATION_CREDENTIALS` → `gcloud auth application-default login` |
+| **Azure** | Managed Identity → `AZURE_STORAGE_KEY` → `AZURE_STORAGE_SAS_TOKEN` → DefaultAzureCredential |
+
+**Environment Variable Override:**
+
+The `url` and `prefix` fields support the same env var substitution as other config values:
+
+```yaml
+storage:
+  blob:
+    enabled: true
+    url: BLOB_URL       # Resolved from $BLOB_URL env var at runtime
+    prefix: BLOB_PREFIX # Resolved from $BLOB_PREFIX env var at runtime
+```
+
+```bash
+export BLOB_ENABLED=true
+export BLOB_URL="s3://my-bucket?region=us-east-1"
+export BLOB_PREFIX="streams/record-streams"
+```
+
+#### Blob Storage (Multicloud via go-cloud)
+
+The `blob` backend uses [go-cloud](https://github.com/google/go-cloud) to provide a unified interface for AWS S3, Google Cloud Storage, and Azure Blob Storage. It supports workload identity natively (EKS IRSA, GKE Workload Identity, Azure Managed Identity).
+
+```yaml
+storage:
+  blob:
+    enabled: true
+    url: "s3://my-bucket?region=us-east-1"   # AWS S3
+    # url: "gs://my-bucket"                  # Google Cloud Storage
+    # url: "azblob://my-container"           # Azure Blob Storage
+    prefix: data/
+```
+
+**URL Schemes:**
+- `s3://bucket?region=us-east-1` — AWS S3
+- `gs://bucket` — Google Cloud Storage
+- `azblob://container` — Azure Blob Storage
+
+**Authentication:**
+Credentials are resolved automatically via each provider's default chain:
+- **AWS**: IRSA → EC2 instance profile → env vars → shared credentials
+- **GCP**: Workload Identity → ADC → service account key
+- **Azure**: Managed Identity → Workload Identity → env vars → CLI
+
+No `accessKey`/`secretKey` needed when using workload identity.
 
 ### Multiple Pipelines
 Run multiple pipelines simultaneously.

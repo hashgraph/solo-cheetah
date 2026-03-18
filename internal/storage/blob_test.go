@@ -1,0 +1,124 @@
+package storage
+
+import (
+	"context"
+	"crypto/md5"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
+	"gocloud.dev/blob"
+	"golang.hedera.com/solo-cheetah/internal/config"
+	"golang.hedera.com/solo-cheetah/pkg/fsx"
+)
+
+type mockBlobClient struct {
+	mock.Mock
+}
+
+func (m *mockBlobClient) Exists(ctx context.Context, key string) (bool, error) {
+	args := m.Called(ctx, key)
+	return args.Bool(0), args.Error(1)
+}
+
+func (m *mockBlobClient) Attributes(ctx context.Context, key string) (*blob.Attributes, error) {
+	args := m.Called(ctx, key)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).(*blob.Attributes), args.Error(1)
+}
+
+func (m *mockBlobClient) NewWriter(ctx context.Context, key string, opts *blob.WriterOptions) (*blob.Writer, error) {
+	args := m.Called(ctx, key, opts)
+	if args.Get(0) == nil {
+		return nil, args.Error(1)
+	}
+	return args.Get(0).(*blob.Writer), args.Error(1)
+}
+
+func (m *mockBlobClient) Close() error {
+	args := m.Called()
+	return args.Error(0)
+}
+
+func TestBlobHandler_Initialize(t *testing.T) {
+	t.Run("successful initialization", func(t *testing.T) {
+		mockClient := new(mockBlobClient)
+		h := &blobHandler{
+			handler: &handler{
+				id:          "blob-handler",
+				storageType: TypeBlob,
+			},
+			client:     mockClient,
+			blobConfig: config.BlobConfig{URL: "s3://test-bucket?region=us-east-1"},
+		}
+
+		mockClient.On("Exists", mock.Anything, ".cheetah-probe").Return(false, nil).Once()
+
+		err := h.Initialize(context.Background(), 1)
+		assert.NoError(t, err)
+		mockClient.AssertExpectations(t)
+	})
+
+	t.Run("initialization fails on connectivity error", func(t *testing.T) {
+		mockClient := new(mockBlobClient)
+		h := &blobHandler{
+			handler: &handler{
+				id:          "blob-handler",
+				storageType: TypeBlob,
+			},
+			client:     mockClient,
+			blobConfig: config.BlobConfig{URL: "s3://test-bucket"},
+		}
+
+		mockClient.On("Exists", mock.Anything, ".cheetah-probe").Return(false, fmt.Errorf("connection refused")).Once()
+
+		err := h.Initialize(context.Background(), 1)
+		assert.Error(t, err)
+		assert.Contains(t, err.Error(), "failed to verify blob bucket connectivity")
+		mockClient.AssertExpectations(t)
+	})
+}
+
+func TestBlobHandler_SyncWithBlob_SkipsExisting(t *testing.T) {
+	tempDir := t.TempDir()
+	srcFile := filepath.Join(tempDir, "source.txt")
+	content := []byte("test content")
+	err := os.WriteFile(srcFile, content, 0644)
+	require.NoError(t, err)
+
+	localChecksum, err := fsx.FileMD5(srcFile)
+	require.NoError(t, err)
+
+	// Convert hex string checksum to raw bytes for blob.Attributes.MD5
+	md5Hash := md5.Sum(content)
+
+	mockClient := new(mockBlobClient)
+	h := &blobHandler{
+		handler: &handler{
+			id:          "blob-handler",
+			storageType: TypeBlob,
+			rootDir:     tempDir,
+		},
+		client:     mockClient,
+		blobConfig: config.BlobConfig{URL: "gs://test-bucket"},
+	}
+
+	objectName := "object.txt"
+	mockClient.On("Attributes", mock.Anything, objectName).Return(&blob.Attributes{
+		MD5:  md5Hash[:],
+		Size: int64(len(content)),
+	}, nil).Once()
+
+	info, err := h.syncWithBlob(context.Background(), srcFile, objectName)
+	assert.NoError(t, err)
+	assert.NotNil(t, info)
+	assert.Equal(t, objectName, info.Dest)
+	assert.Equal(t, localChecksum, info.Checksum)
+	mockClient.AssertExpectations(t)
+}

@@ -342,14 +342,16 @@ processor:
 - **sequential**: Matches numbered files (e.g., `sidecar/data_01.rcd.gz`, `sidecar/data_02.rcd.gz`, ...)
 
 ### Storage
-Where files are uploaded (S3, GCS, Local Directory).
+Where files are uploaded. The recommended backend is **Blob** which supports S3, GCS, and Azure with workload identity.
 
 ```yaml
 storage:
-  s3:
+  blob:
     enabled: true
-    bucket: my-bucket
+    url: "s3://my-bucket?region=us-east-1"
 ```
+
+> **Note**: The legacy `s3` and `gcs` storage backends are deprecated. Use `blob` instead for multicloud support and workload identity.
 
 ---
 
@@ -394,14 +396,15 @@ pipelines:
         - matcherType: sequential
           patterns: ["data_##.rcd.gz"]
       storage:
-        gcs:
+        blob:
           enabled: true
-          bucket: stream-data
+          url: "gs://stream-data"
+          prefix: streams/
 ```
 
 ### 3. Multi-Destination Upload
 
-**Scenario**: Upload to both S3 and local backup
+**Scenario**: Upload to both cloud and local backup
 
 ```yaml
 pipelines:
@@ -414,9 +417,9 @@ pipelines:
     processor:
       max_processors: 2
       storage:
-        s3:
+        blob:
           enabled: true
-          bucket: primary-storage
+          url: "s3://primary-storage?region=us-east-1"
         local_dir:
           enabled: true
           path: /backup/data

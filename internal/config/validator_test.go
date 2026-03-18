@@ -6,6 +6,46 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestValidateBlobConfig(t *testing.T) {
+	tests := []struct {
+		name        string
+		config      BlobConfig
+		expectedErr string
+	}{
+		{
+			name:        "Valid S3 URL",
+			config:      BlobConfig{URL: "s3://my-bucket?region=us-east-1"},
+			expectedErr: "",
+		},
+		{
+			name:        "Valid GCS URL",
+			config:      BlobConfig{URL: "gs://my-bucket"},
+			expectedErr: "",
+		},
+		{
+			name:        "Valid Azure URL",
+			config:      BlobConfig{URL: "azblob://my-container"},
+			expectedErr: "",
+		},
+		{
+			name:        "Missing URL",
+			config:      BlobConfig{},
+			expectedErr: "missing URL in blob configuration",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateBlobConfig(tt.config)
+			if tt.expectedErr == "" {
+				assert.NoError(t, err)
+			} else {
+				assert.EqualError(t, err, tt.expectedErr)
+			}
+		})
+	}
+}
+
 func TestValidateBucketConfig(t *testing.T) {
 	tests := []struct {
 		name        string

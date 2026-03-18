@@ -382,6 +382,30 @@ Wait 1 second and verify logs show config reload again.
 task test
 ```
 
+### Run End-to-End Tests
+
+E2E tests run against a local MinIO instance. Start MinIO first in a separate terminal:
+
+```bash
+# Terminal 1: Start MinIO
+task run:minio-local
+```
+
+Then run e2e tests (bucket creation is handled automatically via `setup:minio`):
+
+```bash
+# Run all e2e storage tests (blob + legacy S3/GCS)
+task test:e2e
+
+# Run only blob e2e tests (recommended)
+task test:e2e:blob
+
+# Run only legacy S3/GCS e2e tests (deprecated)
+task test:e2e:s3
+```
+
+The `setup:minio` task runs automatically as a dependency — it creates the required buckets (`cheetah`, `cheetah-s3`, `cheetah-gcs`) using the `minio/mc` Docker image, so no local MinIO client installation is needed.
+
 ### Run Specific Tests
 
 **Run tests in a specific package:**
@@ -585,15 +609,19 @@ docker run --rm --name docker_registry_proxy -it \
 
 Solo Cheetah uses [Task](https://taskfile.dev/) for common development tasks:
 
-| Command                | Description                         |
-|------------------------|-------------------------------------|
-| `task build`           | Build executables for all platforms |
-| `task run`             | Run cheetah locally                 |
-| `task test`            | Run unit tests                      |
-| `task lint`            | Run linters                         |
-| `task build:image`     | Build Docker image                  |
-| `task run:image`       | Run Docker container                |
-| `task run:minio-local` | Start MinIO for local testing       |
+| Command                | Description                                          |
+|------------------------|------------------------------------------------------|
+| `task build`           | Build executables for all platforms                  |
+| `task run`             | Run cheetah locally                                  |
+| `task test`            | Run unit tests                                       |
+| `task test:e2e`        | Run all e2e storage tests (blob + legacy S3/GCS)     |
+| `task test:e2e:blob`   | Run blob e2e tests against MinIO                     |
+| `task test:e2e:s3`     | Run legacy S3/GCS e2e tests against MinIO (deprecated) |
+| `task lint`            | Run linters                                          |
+| `task build:image`     | Build Docker image                                   |
+| `task run:image`       | Run Docker container                                 |
+| `task run:minio-local` | Start MinIO for local testing                        |
+| `task setup:minio`     | Create MinIO buckets for e2e tests                   |
 
 ### Common Task Patterns
 
@@ -625,7 +653,7 @@ solo-cheetah/
 │   ├── matcher/         # File matching logic
 │   ├── processor/       # File processing
 │   ├── scanner/         # Directory scanning
-│   ├── storage/         # Storage backends (S3, GCS, local)
+│   ├── storage/         # Storage backends (S3, Blob, local)
 │   └── utils/           # Utility functions
 ├── pkg/
 │   ├── fsx/             # File system extensions
@@ -738,7 +766,11 @@ go mod tidy
 **Issue:** Tests fail due to missing MinIO
 
 ```bash
+# Terminal 1: Start MinIO
 task run:minio-local
+
+# Terminal 2: Create buckets and run tests
+task test:e2e
 ```
 
 **Issue:** Port already in use

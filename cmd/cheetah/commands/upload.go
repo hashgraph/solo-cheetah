@@ -672,6 +672,21 @@ func (uc *uploadController) prepareProcessors(ctx context.Context, pc config.Pip
 			storages = append(storages, gcs)
 		}
 
+		if pc.Processor.Storage.Blob.Enabled {
+			b, err := storage.NewBlob(fmt.Sprintf("blob-%d-%s", i, pc.Name),
+				*pc.Processor.Storage.Blob, pc.Scanner.Directory)
+			if err != nil {
+				return nil, fmt.Errorf("failed to create Blob storage: %w", err)
+			}
+
+			err = b.Initialize(ctx, storage.MaxStorageCreationAttempts)
+			if err != nil {
+				return nil, fmt.Errorf("failed to initialize Blob storage: %w", err)
+			}
+
+			storages = append(storages, b)
+		}
+
 		p, err := processor.NewProcessor(fmt.Sprintf("processor-%d-%s", i, pc.Name), storages, pc.Processor)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create processor: %w", err)

@@ -29,3 +29,11 @@ func ValidateBucketConfig(bucketConfig BucketConfig) error {
 	}
 	return nil
 }
+
+// ValidateBlobConfig validates the gocloud.dev/blob configuration.
+func ValidateBlobConfig(blobConfig BlobConfig) error {
+	if blobConfig.URL == "" {
+		return errors.New("missing URL in blob configuration")
+	}
+	return nil
+}

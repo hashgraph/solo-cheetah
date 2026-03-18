@@ -11,7 +11,8 @@ high-throughput data pipelines with features like:
 
 - 🚀 **High Performance** - Parallel processing with configurable workers
 - 🔄 **Hot Reload** - Update configuration without restarting
-- 📦 **Multiple Storage** - S3, GCS, Local Directory support
+- 📦 **Multiple Storage** - S3, GCS, Azure Blob, Local Directory support
+- ☁️ **Multicloud** - Unified blob storage via [go-cloud](https://github.com/google/go-cloud) with workload identity
 - 🔍 **Smart Matching** - Flexible file pattern matching (basic and sequential)
 - ⚡ **Reliable** - Built-in retry logic and error handling
 - 📊 **Observable** - Comprehensive logging and monitoring
@@ -24,7 +25,7 @@ high-throughput data pipelines with features like:
 2. **Processor** - For each marker file, uses file matchers to find related files:
     - **Basic matcher**: Files by extension (e.g., `data.rcd.gz`, `data.rcd_sig`)
     - **Sequential matcher**: Numbered files (e.g., `sidecar/data_01.gz`, `sidecar/data_02.gz`)
-3. **Storage** - Uploads to multiple backends in parallel (S3, GCS, Local Directory)
+3. **Storage** - Uploads to multiple backends in parallel (S3, GCS, Azure Blob, Local Directory)
 
 ---
 

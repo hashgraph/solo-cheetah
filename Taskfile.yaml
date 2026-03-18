@@ -24,8 +24,10 @@ env:
   GCS_ENDPOINT: "${GCS_ENDPOINT:-http://minio:9000}" # For local testing with MinIO
   GCS_ACCESS_KEY: "${GCS_ACCESS_KEY:-solo-cheetah}"
   GCS_SECRET_KEY: "${GCS_SECRET_KEY:-changeme}"
+  BLOB_URL: "${BLOB_URL:-s3://cheetah?region=us-east-1&endpoint=http://minio:9000&use_path_style=true&disable_https=true}"
 tasks:
   clean:
+    desc: "Clean build artifacts and caches"
     cmds:
       - "rm -rf bin"
       - "rm -f unit-test-report.md"
@@ -33,18 +35,22 @@ tasks:
       - "go clean -cache -testcache"
 
   vendor:
+    desc: "Download and vendor Go dependencies"
     cmds:
       - "go mod vendor"
 
   lint:
+    desc: "Format Go source files"
     cmds:
       - "go fmt -x ./..."
 
   lint:check:
+    desc: "Check Go source files are formatted"
     cmds:
       - "R=$(go fmt ./...) && if [[ -n \"$R\" ]]; then echo \"The following files require formatting:\"; echo \"$R\"; exit 1; fi"
 
   build:
+    desc: "Build executables for all platforms"
     deps:
       - "vendor"
     cmds:
@@ -58,6 +64,7 @@ tasks:
       - "bin/cheetah-darwin-*"
 
   hash:
+    desc: "Generate SHA256 hashes for all binaries"
     deps:
       - "build"
     cmds:
@@ -69,23 +76,32 @@ tasks:
       - "bin/*.sha256"
 
   sign:
+    desc: "Sign all binaries with GPG"
     deps:
       - "build"
     cmds:
       - task: "sign:cheetah:all"
 
   build:image:
+    desc: "Build Docker image"
     deps:
       - task: "hash"
     cmds:
       - "docker build --build-arg SOURCE_DATE_EPOCH=$(date +%s)  -t solo-cheetah ."
 
   run:minio-local:
+    desc: "Start MinIO server for local development and testing"
     cmds:
       - "docker network inspect cheetah >/dev/null 2>&1 || docker network create cheetah"
       - "docker run --network=cheetah --rm -p 9000:9000 -p 9001:9001 --name minio -e \"MINIO_ROOT_USER=solo-cheetah\" -e \"MINIO_ROOT_PASSWORD=changeme\" minio/minio server /data --console-address :9001"
 
+  setup:minio:
+    desc: "Create MinIO buckets for e2e tests (requires MinIO running on localhost:9000)"
+    cmds:
+      - "docker run --rm --network=cheetah --entrypoint sh minio/mc -c 'mc alias set cheetah-local http://minio:9000 solo-cheetah changeme && mc mb --ignore-existing cheetah-local/cheetah && mc mb --ignore-existing cheetah-local/cheetah-s3 && mc mb --ignore-existing cheetah-local/cheetah-gcs'"
+
   run:image:
+    desc: "Run Docker container with MinIO network"
     cmds:
       - "mkdir -p {{.TempDir}}"
       - "mkdir -p {{.TempDataDir}}"
@@ -108,6 +124,7 @@ tasks:
         -e S3_SECRET_KEY=${S3_SECRET_KEY} \
         -e GCS_ACCESS_KEY=${GCS_ACCESS_KEY} \
         -e GCS_SECRET_KEY=${GCS_SECRET_KEY} \
+        -e BLOB_URL=${BLOB_URL} \
         -p 6060:6060 \
         solo-cheetah upload --config /app/config/cheetah-container.yaml
 
@@ -133,6 +150,7 @@ tasks:
       - "./test/scripts/clean.sh {{.TempBackupEventsStreamsDir}} 10000 0.2"
 
   generate:
+    desc: "Run Go generate"
     cmds:
       - "go generate ./..."
 
@@ -246,10 +264,12 @@ tasks:
       - cmd: gpg --batch --yes --armor --output bin/cheetah-{{.GOOS}}-{{.GOARCH}}.asc --detach-sign bin/cheetah-{{.GOOS}}-{{.GOARCH}}
 
   test:
+    desc: "Run unit tests"
     cmds:
       - task: "test:unit"
 
   test:unit:
+    desc: "Run unit tests with report"
     deps:
       - "generate"
     cmds:
@@ -258,13 +278,51 @@ tasks:
       - "go test -race -cover -json ./internal/... ./pkg/... ./cmd/... | go-testreport -output unit-test-report.md -vars 'Title:Unit Test Report'"
 
   test:coverage:
+    desc: "Run unit tests with coverage report"
     cmds:
       - "go install github.com/vladopajic/go-test-coverage/v2@7003e902e787e60375e1ce3ae5b85b19313dbff2"
       - "go test -race -cover -json ./internal/... ./pkg/... ./cmd/... -coverprofile=./cover.out -covermode=atomic -coverpkg=./..."
       - "go-test-coverage --config=./.testcoverage.yml"
 
+  test:e2e:
+    desc: "Run all e2e storage tests (requires MinIO running on localhost:9000)"
+    deps:
+      - "generate"
+      - "setup:minio"
+    cmds:
+      - task: "test:e2e:blob"
+      - task: "test:e2e:s3"
+
+  test:e2e:blob:
+    desc: "Run blob e2e tests against MinIO"
+    deps:
+      - "generate"
+      - "setup:minio"
+    env:
+      AWS_ACCESS_KEY_ID: solo-cheetah
+      AWS_SECRET_ACCESS_KEY: changeme
+      BLOB_URL: "s3://cheetah?region=us-east-1&endpoint=http://localhost:9000&use_path_style=true&disable_https=true"
+    cmds:
+      - "go test -v -race -run TestBlob ./test/e2e/storage/"
+
+  test:e2e:s3:
+    desc: "Run legacy S3/GCS e2e tests against MinIO (deprecated)"
+    deps:
+      - "generate"
+      - "setup:minio"
+    env:
+      S3_ENDPOINT: "http://localhost:9000"
+      S3_ACCESS_KEY: solo-cheetah
+      S3_SECRET_KEY: changeme
+      GCS_ENDPOINT: "http://localhost:9000"
+      GCS_ACCESS_KEY: solo-cheetah
+      GCS_SECRET_KEY: changeme
+    cmds:
+      - "go test -v -race -run 'TestS3|TestGCS' ./test/e2e/storage/"
+
 
   run:
+    desc: "Build and run cheetah locally"
     deps:
       - "run:cheetah"
 
@@ -306,6 +364,7 @@ tasks:
   # Install the Cheetah Docker image into a Kind cluster for local development and testing rather than pulling from a registry.
   # We need to update the image tag to 'local' in the solo-charts to avoid pulling from the registry.
   load:
+    desc: "Load Docker image into Kind cluster"
     cmds:
       - "docker tag solo-cheetah ghcr.io/hashgraph/solo-cheetah/cheetah:local"
       - "kind load docker-image ghcr.io/hashgraph/solo-cheetah/cheetah:local -n {{.SOLO_CLUSTER_NAME}}"
