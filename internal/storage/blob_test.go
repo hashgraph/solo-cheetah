@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 	"gocloud.dev/blob"
+	"gocloud.dev/blob/memblob"
 	"golang.hedera.com/solo-cheetah/internal/config"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 )
@@ -121,4 +122,114 @@ func TestBlobHandler_SyncWithBlob_SkipsExisting(t *testing.T) {
 	assert.Equal(t, objectName, info.Dest)
 	assert.Equal(t, localChecksum, info.Checksum)
 	mockClient.AssertExpectations(t)
+}
+
+func TestBlobHandler_SyncWithBlob_UploadsNewObject(t *testing.T) {
+	tempDir := t.TempDir()
+	srcFile := filepath.Join(tempDir, "source.txt")
+	content := []byte("upload content")
+	require.NoError(t, os.WriteFile(srcFile, content, 0644))
+
+	localChecksum, err := fsx.FileMD5(srcFile)
+	require.NoError(t, err)
+
+	bucket := memblob.OpenBucket(nil)
+	defer bucket.Close()
+
+	h := &blobHandler{
+		handler: &handler{
+			id:          "blob-handler",
+			storageType: TypeBlob,
+			rootDir:     tempDir,
+		},
+		client:     &blobBucketWrapper{bucket: bucket},
+		blobConfig: config.BlobConfig{URL: "mem://test-bucket"},
+	}
+
+	ctx := context.Background()
+	objectName := "uploaded-object.txt"
+
+	info, err := h.syncWithBlob(ctx, srcFile, objectName)
+	require.NoError(t, err)
+	require.NotNil(t, info)
+	assert.Equal(t, objectName, info.Dest)
+	assert.Equal(t, localChecksum, info.Checksum)
+	assert.Equal(t, int64(len(content)), info.Size)
+
+	attrs, err := bucket.Attributes(ctx, objectName)
+	require.NoError(t, err)
+	assert.Equal(t, int64(len(content)), attrs.Size)
+}
+
+func TestBlobHandler_SyncWithBlob_NewWriterError(t *testing.T) {
+	tempDir := t.TempDir()
+	srcFile := filepath.Join(tempDir, "source.txt")
+	require.NoError(t, os.WriteFile(srcFile, []byte("content"), 0644))
+
+	// Get a real NotFound error from memblob so gcerrors.Code recognizes it
+	memBucket := memblob.OpenBucket(nil)
+	_, notFoundErr := memBucket.Attributes(context.Background(), "nonexistent")
+	memBucket.Close()
+
+	mockClient := new(mockBlobClient)
+	h := &blobHandler{
+		handler: &handler{
+			id:          "blob-handler",
+			storageType: TypeBlob,
+			rootDir:     tempDir,
+		},
+		client:     mockClient,
+		blobConfig: config.BlobConfig{URL: "gs://test-bucket"},
+	}
+
+	objectName := "object-writer-error.txt"
+	mockClient.On("Attributes", mock.Anything, objectName).Return(nil, notFoundErr).Once()
+	mockClient.On("NewWriter", mock.Anything, objectName, mock.Anything).Return((*blob.Writer)(nil), fmt.Errorf("writer init failed")).Once()
+
+	info, err := h.syncWithBlob(context.Background(), srcFile, objectName)
+	assert.Error(t, err)
+	assert.Nil(t, info)
+	assert.Contains(t, err.Error(), "failed to create blob writer")
+	mockClient.AssertExpectations(t)
+}
+
+func TestBlobHandler_SyncWithBlob_AttributesNonNotFoundError(t *testing.T) {
+	tempDir := t.TempDir()
+	srcFile := filepath.Join(tempDir, "source.txt")
+	require.NoError(t, os.WriteFile(srcFile, []byte("content"), 0644))
+
+	mockClient := new(mockBlobClient)
+	h := &blobHandler{
+		handler: &handler{
+			id:          "blob-handler",
+			storageType: TypeBlob,
+			rootDir:     tempDir,
+		},
+		client:     mockClient,
+		blobConfig: config.BlobConfig{URL: "gs://test-bucket"},
+	}
+
+	objectName := "object.txt"
+	mockClient.On("Attributes", mock.Anything, objectName).Return(nil, fmt.Errorf("permission denied")).Once()
+
+	info, err := h.syncWithBlob(context.Background(), srcFile, objectName)
+	assert.Error(t, err)
+	assert.Nil(t, info)
+	assert.Contains(t, err.Error(), "failed to check existing object")
+	mockClient.AssertExpectations(t)
+}
+
+func TestBlobHandler_Initialize_MaxAttemptsZero(t *testing.T) {
+	h := &blobHandler{
+		handler: &handler{
+			id:          "blob-handler",
+			storageType: TypeBlob,
+		},
+		client:     new(mockBlobClient),
+		blobConfig: config.BlobConfig{URL: "s3://test-bucket"},
+	}
+
+	err := h.Initialize(context.Background(), 0)
+	assert.Error(t, err)
+	assert.Contains(t, err.Error(), "at least 1 attempt")
 }
