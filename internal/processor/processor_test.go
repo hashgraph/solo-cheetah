@@ -35,6 +35,10 @@ func (m *mockStorage) Type() string {
 	return m.storageType
 }
 
+func (m *mockStorage) Close() error {
+	return nil
+}
+
 func (m *mockStorage) Put(ctx context.Context, item core.ScannerResult, candidates []string, stored chan<- core.StorageResult) {
 	if m.putFunc != nil {
 		m.putFunc(ctx, item, candidates, stored)

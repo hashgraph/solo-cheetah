@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -232,4 +233,72 @@ func TestBlobHandler_Initialize_MaxAttemptsZero(t *testing.T) {
 	err := h.Initialize(context.Background(), 0)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "at least 1 attempt")
+}
+
+func TestBlobHandler_Close(t *testing.T) {
+	t.Run("closes underlying client", func(t *testing.T) {
+		mockClient := new(mockBlobClient)
+		mockClient.On("Close").Return(nil).Once()
+
+		h := &blobHandler{
+			handler: &handler{id: "blob-handler", storageType: TypeBlob},
+			client:  mockClient,
+		}
+
+		err := h.Close()
+		assert.NoError(t, err)
+		mockClient.AssertExpectations(t)
+	})
+
+	t.Run("nil client returns nil", func(t *testing.T) {
+		h := &blobHandler{
+			handler: &handler{id: "blob-handler", storageType: TypeBlob},
+			client:  nil,
+		}
+
+		err := h.Close()
+		assert.NoError(t, err)
+	})
+}
+
+func TestSanitizeBlobURL(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{"S3 with query params", "s3://my-bucket?region=us-east-1&key=secret", "s3://my-bucket"},
+		{"GCS plain", "gs://my-bucket", "gs://my-bucket"},
+		{"Azure", "azblob://my-container", "azblob://my-container"},
+		{"Invalid URL", "://invalid", "<invalid-url>"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			result := sanitizeBlobURL(tt.input)
+			assert.Equal(t, tt.expected, result)
+		})
+	}
+}
+
+func TestContextReader_CancelledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // cancel immediately
+
+	r := newContextReader(ctx, strings.NewReader("test data"))
+	buf := make([]byte, 10)
+	_, err := r.Read(buf)
+	assert.ErrorIs(t, err, context.Canceled)
+}
+
+func TestContextReader_NormalRead(t *testing.T) {
+	ctx := context.Background()
+	data := "hello world"
+	r := newContextReader(ctx, strings.NewReader(data))
+
+	buf := make([]byte, len(data))
+	n, err := r.Read(buf)
+	assert.NoError(t, err)
+	assert.Equal(t, len(data), n)
+	assert.Equal(t, data, string(buf))
 }

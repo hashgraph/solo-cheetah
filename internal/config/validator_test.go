@@ -32,6 +32,16 @@ func TestValidateBlobConfig(t *testing.T) {
 			config:      BlobConfig{},
 			expectedErr: "missing URL in blob configuration",
 		},
+		{
+			name:        "Unsupported scheme",
+			config:      BlobConfig{URL: "ftp://my-bucket"},
+			expectedErr: `unsupported blob URL scheme "ftp": must be one of s3, gs, azblob`,
+		},
+		{
+			name:        "Empty scheme",
+			config:      BlobConfig{URL: "my-bucket"},
+			expectedErr: `unsupported blob URL scheme "": must be one of s3, gs, azblob`,
+		},
 	}
 
 	for _, tt := range tests {

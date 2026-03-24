@@ -1,6 +1,9 @@
 package config
 
 import (
+	"fmt"
+	"net/url"
+
 	"github.com/pkg/errors"
 )
 
@@ -30,10 +33,27 @@ func ValidateBucketConfig(bucketConfig BucketConfig) error {
 	return nil
 }
 
+// validBlobSchemes defines the URL schemes supported by gocloud.dev/blob.
+var validBlobSchemes = map[string]bool{
+	"s3":     true,
+	"gs":     true,
+	"azblob": true,
+}
+
 // ValidateBlobConfig validates the gocloud.dev/blob configuration.
 func ValidateBlobConfig(blobConfig BlobConfig) error {
 	if blobConfig.URL == "" {
 		return errors.New("missing URL in blob configuration")
 	}
+
+	u, err := url.Parse(blobConfig.URL)
+	if err != nil {
+		return fmt.Errorf("invalid blob URL %q: %w", blobConfig.URL, err)
+	}
+
+	if !validBlobSchemes[u.Scheme] {
+		return fmt.Errorf("unsupported blob URL scheme %q: must be one of s3, gs, azblob", u.Scheme)
+	}
+
 	return nil
 }

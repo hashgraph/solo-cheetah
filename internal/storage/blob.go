@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -60,6 +61,44 @@ type blobHandler struct {
 	*handler
 	client     blobClient
 	blobConfig config.BlobConfig
+}
+
+// sanitizeBlobURL returns only the scheme and host/bucket from a blob URL, stripping query parameters
+// that may contain credentials (e.g., s3://bucket?key=...&secret=...).
+func sanitizeBlobURL(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "<invalid-url>"
+	}
+	return fmt.Sprintf("%s://%s", u.Scheme, u.Host)
+}
+
+// Close releases the underlying blob bucket connection.
+func (b *blobHandler) Close() error {
+	if b.client != nil {
+		return b.client.Close()
+	}
+	return nil
+}
+
+// contextReader wraps an io.Reader and checks for context cancellation before each read.
+// This ensures that long-running io.Copy operations can be interrupted by context cancellation.
+type contextReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func newContextReader(ctx context.Context, r io.Reader) *contextReader {
+	return &contextReader{ctx: ctx, r: r}
+}
+
+func (cr *contextReader) Read(p []byte) (int, error) {
+	select {
+	case <-cr.ctx.Done():
+		return 0, cr.ctx.Err()
+	default:
+		return cr.r.Read(p)
+	}
 }
 
 // syncWithBlob uploads a file to the cloud bucket. Skips upload if the file already exists with the same MD5.
@@ -118,7 +157,7 @@ func (b *blobHandler) syncWithBlob(ctx context.Context, src, objectName string) 
 	}
 
 	h := md5.New()
-	written, err := io.Copy(io.MultiWriter(w, h), f)
+	written, err := io.Copy(io.MultiWriter(w, h), newContextReader(ctx, f))
 	if err != nil {
 		// Attempt to close writer to clean up any partial upload before returning error
 		_ = w.Close()
@@ -178,7 +217,7 @@ func (b *blobHandler) Initialize(ctx context.Context, maxAttempts int) error {
 			logx.As().Info().
 				Str("id", b.Info()).
 				Str("storage_type", b.Type()).
-				Str("url", b.blobConfig.URL).
+				Str("url", sanitizeBlobURL(b.blobConfig.URL)).
 				Int("attempt", i).
 				Msg("Blob storage handler initialized successfully")
 			return nil
@@ -231,7 +270,7 @@ func NewBlob(ctx context.Context, id string, blobConfig config.BlobConfig, rootD
 
 	bucket, err := blob.OpenBucket(ctx, blobConfig.URL)
 	if err != nil {
-		return nil, fmt.Errorf("failed to open blob bucket %q: %w", blobConfig.URL, err)
+		return nil, fmt.Errorf("failed to open blob bucket %q: %w", sanitizeBlobURL(blobConfig.URL), err)
 	}
 
 	// Apply prefix if configured — normalize to avoid double slashes
