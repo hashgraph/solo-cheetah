@@ -60,7 +60,7 @@ func TestBlobHandler_Initialize(t *testing.T) {
 			blobConfig: config.BlobConfig{URL: "s3://test-bucket?region=us-east-1"},
 		}
 
-		mockClient.On("Exists", mock.Anything, ".cheetah-probe").Return(false, nil).Once()
+		mockClient.On("Exists", mock.Anything, blobProbeKey).Return(false, nil).Once()
 
 		err := h.Initialize(context.Background(), 1)
 		assert.NoError(t, err)
@@ -78,7 +78,7 @@ func TestBlobHandler_Initialize(t *testing.T) {
 			blobConfig: config.BlobConfig{URL: "s3://test-bucket"},
 		}
 
-		mockClient.On("Exists", mock.Anything, ".cheetah-probe").Return(false, fmt.Errorf("connection refused")).Once()
+		mockClient.On("Exists", mock.Anything, blobProbeKey).Return(false, fmt.Errorf("connection refused")).Once()
 
 		err := h.Initialize(context.Background(), 1)
 		assert.Error(t, err)

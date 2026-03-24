@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"context"
 	"crypto/md5"
 	"encoding/hex"
@@ -27,6 +28,10 @@ import (
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
 )
+
+// blobProbeKey is the object key used to verify bucket connectivity during initialization.
+// This key is only used for an Exists() check — no object is created.
+const blobProbeKey = ".cheetah-probe"
 
 // blobClient abstracts gocloud.dev/blob.Bucket operations for testing.
 type blobClient interface {
@@ -120,7 +125,11 @@ func (b *blobHandler) syncWithBlob(ctx context.Context, src, objectName string) 
 	if err != nil && gcerrors.Code(err) != gcerrors.NotFound {
 		return nil, fmt.Errorf("failed to check existing object %q: %w", objectName, err)
 	}
-	if err == nil && fmt.Sprintf("%x", attrs.MD5) == localChecksum {
+	localMD5Bytes, err2 := hex.DecodeString(localChecksum)
+	if err2 != nil {
+		return nil, fmt.Errorf("failed to decode local checksum: %w", err2)
+	}
+	if err == nil && bytes.Equal(attrs.MD5, localMD5Bytes) {
 		logx.As().Info().
 			Str("id", b.Info()).
 			Str("src", src).
@@ -204,15 +213,21 @@ func (b *blobHandler) syncWithBlob(ctx context.Context, src, objectName string) 
 	}, nil
 }
 
-// Initialize verifies the bucket is accessible, retrying up to maxAttempts with 1s delay.
+const (
+	blobInitBaseDelay = time.Second
+	blobInitMaxDelay  = 30 * time.Second
+)
+
+// Initialize verifies the bucket is accessible, retrying up to maxAttempts with exponential backoff.
 func (b *blobHandler) Initialize(ctx context.Context, maxAttempts int) error {
 	if maxAttempts <= 0 {
 		return fmt.Errorf("blob initialization requires at least 1 attempt; got %d", maxAttempts)
 	}
 
 	var err error
+	delay := blobInitBaseDelay
 	for i := 0; i < maxAttempts; i++ {
-		_, err = b.client.Exists(ctx, ".cheetah-probe")
+		_, err = b.client.Exists(ctx, blobProbeKey)
 		if err == nil {
 			logx.As().Info().
 				Str("id", b.Info()).
@@ -228,10 +243,17 @@ func (b *blobHandler) Initialize(ctx context.Context, maxAttempts int) error {
 			Str("storage_type", b.Type()).
 			Int("attempt", i).
 			Int("max_attempts", maxAttempts).
+			Dur("retry_delay", delay).
 			Err(err).
-			Msg("Blob bucket not accessible, retrying in 1s...")
+			Msg("Blob bucket not accessible, retrying...")
 
-		core.ApplyDelay(ctx, time.Second)
+		core.ApplyDelay(ctx, delay)
+
+		// Exponential backoff: double the delay, capped at blobInitMaxDelay
+		delay *= 2
+		if delay > blobInitMaxDelay {
+			delay = blobInitMaxDelay
+		}
 
 		select {
 		case <-ctx.Done():
