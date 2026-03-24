@@ -71,7 +71,7 @@ Solo Cheetah is a high-performance, marker-based file uploader designed for stre
        │  │       Storage Handler           │ │
        │  │  - M storage backends           │ │
        │  │  - Parallel uploads             │ │
-       │  │  - S3, GCS, Local Dir           │ │
+       │  │  - S3, GCS, Blob, Local Dir     │ │
        │  └─────────────────────────────────┘ │
        └───────────────────────────────────────┘
 ```
@@ -462,9 +462,10 @@ Result: All files found by both matchers are uploaded together.
 **Purpose**: Uploads files to configured storage backends
 
 **Implementations:**
-- **S3** (`s3.go`) - AWS S3 and S3-compatible (MinIO, Wasabi)
+- **Blob** (`blob.go`) - Multicloud storage via [go-cloud](https://github.com/google/go-cloud) (S3, GCS, Azure Blob) with native workload identity support ⭐ **Recommended**
+- **S3** (`s3.go`) - AWS S3 and S3-compatible (MinIO, Wasabi) ⚠️ **Deprecated** - use Blob instead
+- **GCS** (`s3.go` via S3-compatible API) - Google Cloud Storage with HMAC keys ⚠️ **Deprecated** - use Blob instead
 - **Local Directory** (`local_dir.go`) - Local file system
-- **GCS** (future) - Google Cloud Storage
 
 **Interface:**
 ```go
@@ -482,6 +483,9 @@ For file set [file1, file2, file3]:
   └─────────────┘
   ┌─────────────┐
   │ GCS Handler │ ──> Upload all files to GCS bucket (parallel)
+  └─────────────┘
+  ┌─────────────┐
+  │ Blob Handler│ ──> Upload via go-cloud (S3, GCS, or Azure) (parallel)
   └─────────────┘
   ┌─────────────┐
   │ Local Dir   │ ──> Copy all files to local directory (parallel)
@@ -620,7 +624,9 @@ type Handler interface {
 }
 ```
 
-### S3 Storage Implementation
+### S3 Storage Implementation ⚠️ Deprecated
+
+> **Deprecated**: Use the Blob storage handler instead for S3 support with workload identity.
 
 **Features:**
 - Supports AWS S3 and S3-compatible services (MinIO, Wasabi, DigitalOcean Spaces)
@@ -653,6 +659,25 @@ For each file in batch:
      - Destination: s3://bucket/streams/record-streams/2024-01-01.rcd.gz
   4. Verify upload (ETag check)
   5. Log success/failure
+```
+
+### Blob Storage Implementation (Recommended)
+
+**Features:**
+- Unified API for AWS S3, Google Cloud Storage, and Azure Blob Storage via [go-cloud](https://github.com/google/go-cloud)
+- Native workload identity support (EKS IRSA, GKE Workload Identity, Azure Managed Identity)
+- No static credentials required in cloud environments
+- URL-based bucket configuration
+
+**Configuration:**
+```yaml
+storage:
+  blob:
+    enabled: true
+    url: "s3://my-bucket?region=us-east-1"   # AWS S3
+    # url: "gs://my-bucket"                  # Google Cloud Storage
+    # url: "azblob://my-container"           # Azure Blob Storage
+    prefix: streams/record-streams/
 ```
 
 ### Local Directory Storage
@@ -970,12 +995,10 @@ profiling:
 
 ### Planned Features
 
-1. **GCS Storage**: Google Cloud Storage support
-2. **Azure Blob**: Azure storage backend
-3. **Compression**: On-the-fly compression before upload
-4. **Encryption**: Client-side encryption
-5. **Metrics**: Prometheus metrics export
-6. **Web UI**: Browser-based monitoring dashboard
+1. **Compression**: On-the-fly compression before upload
+2. **Encryption**: Client-side encryption
+3. **Metrics**: Prometheus metrics export
+4. **Web UI**: Browser-based monitoring dashboard
 
 ### Extensibility Points
 

@@ -45,6 +45,17 @@ func (p *processor) Info() string {
 	return p.id
 }
 
+// Close releases all resources held by this processor's storage handlers.
+func (p *processor) Close() error {
+	var firstErr error
+	for _, s := range p.storages {
+		if err := s.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
 // Process orchestrates the processing of files by managing their upload and subsequent removal.
 // It receives files from the scanner through the input channel and processes them using the configured storage handlers.
 // The function ensures that errors encountered during the process are sent to the provided error channel.

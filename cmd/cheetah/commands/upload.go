@@ -565,6 +565,15 @@ func (uc *uploadController) startPipelines(ctx context.Context, cancelCtx contex
 		wg.Add(1)
 		go func(c context.Context, p config.PipelineConfig, s core.Scanner, ps []core.Processor) {
 			defer wg.Done()
+			defer func() {
+				for _, proc := range ps {
+					if err := proc.Close(); err != nil {
+						logx.As().Warn().Err(err).
+							Str("processor", proc.Info()).
+							Msg("Failed to close processor resources")
+					}
+				}
+			}()
 			// Use local error variable to avoid race condition with other goroutines
 			pipelineErr := uc.startPipeline(c, &p, s, ps)
 			if pipelineErr != nil {
@@ -670,6 +679,28 @@ func (uc *uploadController) prepareProcessors(ctx context.Context, pc config.Pip
 			}
 
 			storages = append(storages, gcs)
+		}
+
+		if pc.Processor.Storage.Blob.Enabled {
+			b, err := storage.NewBlob(ctx, fmt.Sprintf("blob-%d-%s", i, pc.Name),
+				*pc.Processor.Storage.Blob, pc.Scanner.Directory)
+			if err != nil {
+				return nil, fmt.Errorf("failed to create Blob storage: %w", err)
+			}
+
+			err = b.Initialize(ctx, storage.MaxStorageCreationAttempts)
+			if err != nil {
+				return nil, fmt.Errorf("failed to initialize Blob storage: %w", err)
+			}
+
+			storages = append(storages, b)
+		}
+
+		if len(storages) == 0 {
+			logx.As().Warn().
+				Str("pipeline", pc.Name).
+				Int("processor", i).
+				Msg("No storage backends enabled for processor — uploads will have no destinations")
 		}
 
 		p, err := processor.NewProcessor(fmt.Sprintf("processor-%d-%s", i, pc.Name), storages, pc.Processor)

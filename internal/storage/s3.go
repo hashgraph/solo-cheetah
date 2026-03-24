@@ -323,6 +323,8 @@ func newS3Handler(id string, storageType string, bucketConfig config.BucketConfi
 
 // NewS3 creates a new S3 storage handler for AWS S3 or S3-compatible storage services.
 //
+// Deprecated: Use NewBlob instead for S3 support with workload identity via go-cloud.
+//
 // The handler supports:
 //   - AWS S3
 //   - MinIO
@@ -362,6 +364,8 @@ func NewS3(id string, bucketConfig config.BucketConfig, retryConfig config.Retry
 }
 
 // NewGCSWithS3 creates a new Google Cloud Storage (GCS) handler using the S3-compatible API.
+//
+// Deprecated: Use NewBlob with a "gs://" URL instead for native GCS support with workload identity.
 //
 // GCS provides S3-compatible access through the interoperability API, allowing the use of
 // S3 SDKs and tools with GCS buckets. This function creates a handler configured specifically

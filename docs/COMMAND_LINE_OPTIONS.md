@@ -184,10 +184,11 @@ These specific variables override storage configuration for all pipelines:
 
 #### Direct Boolean Controls
 ```bash
-export S3_ENABLED=true        # Enable/disable S3 storage
-export S3_USE_SSL=false       # Enable/disable SSL for S3
-export GCS_ENABLED=true       # Enable/disable GCS storage  
-export GCS_USE_SSL=true       # Enable/disable SSL for GCS
+export S3_ENABLED=true        # Enable/disable S3 storage (deprecated)
+export S3_USE_SSL=false       # Enable/disable SSL for S3 (deprecated)
+export GCS_ENABLED=true       # Enable/disable GCS storage (deprecated)
+export GCS_USE_SSL=true       # Enable/disable SSL for GCS (deprecated)
+export BLOB_ENABLED=true      # Enable/disable Blob storage (recommended)
 ```
 
 #### Configuration Value Replacement
@@ -202,13 +203,18 @@ export S3_ENDPOINT=s3.amazonaws.com  # or localhost:9000 for MinIO
 export S3_ACCESS_KEY=your_access_key
 export S3_SECRET_KEY=your_secret_key
 
-# GCS Configuration (S3-compatible)
+# GCS Configuration (S3-compatible, deprecated)
 export GCS_BUCKET=my-gcs-bucket
 export GCS_REGION=us-central1
 export GCS_PREFIX=uploads/
 export GCS_ENDPOINT=storage.googleapis.com
 export GCS_ACCESS_KEY=your_gcs_access_key
 export GCS_SECRET_KEY=your_gcs_secret_key
+
+# Blob Configuration (recommended - multicloud via go-cloud)
+export BLOB_ENABLED=true
+export BLOB_URL="s3://my-bucket?region=us-east-1"  # or gs://bucket or azblob://container
+export BLOB_PREFIX=uploads/
 ```
 
 ### How Environment Variable Replacement Works
@@ -261,7 +267,7 @@ cheetah upload --config config.yaml
 # S3_SECRET_KEY resolves to actual secret
 ```
 
-**Note:** GCS uses S3-compatible API, so it uses the same credential format as S3.
+**Note:** The legacy GCS backend uses S3-compatible API, so it uses the same credential format as S3. For new deployments, use the `blob` storage backend which supports workload identity natively.
 
 ---
 

@@ -54,6 +54,10 @@ pipelines:
           accessKey: GCS_ACCESS_KEY # use this env variable
           secretKey: GCS_SECRET_KEY # use this env variable
           useSsl: false
+        blob:
+          enabled: false
+          url: BLOB_URL # use this env variable
+          prefix: blob/record-streams
         localDir: # not needed, but can be used to store the file locally if needed
           enabled: true
           path: /test/data/backup/recordStreams

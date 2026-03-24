@@ -2,6 +2,10 @@ package storage
 
 import (
 	"context"
+	"os"
+	"path"
+	"testing"
+
 	"github.com/minio/minio-go/v7"
 	"github.com/minio/minio-go/v7/pkg/credentials"
 	"github.com/stretchr/testify/require"
@@ -9,15 +13,13 @@ import (
 	"golang.hedera.com/solo-cheetah/internal/core"
 	"golang.hedera.com/solo-cheetah/internal/storage"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
-	"os"
-	"path"
-	"testing"
 )
 
 type s3TestHandler struct {
 	dataDir      string
 	filesDir     string
 	configFile   string
+	cfg          *config.Config
 	client       *minio.Client
 	bucketConfig *config.BucketConfig
 	retryConfig  *config.RetryConfig
@@ -28,10 +30,15 @@ func (h *s3TestHandler) loadConfig() error {
 		h.configFile = path.Join(h.dataDir, "../config/.cheetah", "cheetah-test.yaml")
 	}
 
-	return config.Initialize(h.configFile)
+	cfg, err := config.Initialize(h.configFile)
+	if err != nil {
+		return err
+	}
+	h.cfg = cfg
+	return nil
 }
 
-func (h *s3TestHandler) initClient(t *testing.T, bucketConfig *config.BucketConfig, retryConfig *config.RetryConfig) error {
+func (h *s3TestHandler) initClient(_ *testing.T, bucketConfig *config.BucketConfig, retryConfig *config.RetryConfig) error {
 	h.bucketConfig = bucketConfig
 	h.retryConfig = retryConfig
 
@@ -76,6 +83,7 @@ func (h *s3TestHandler) createMockFile(t *testing.T, filePath string) string {
 
 	return filePath
 }
+
 func (h *s3TestHandler) upload(t *testing.T, handler core.Storage, marker core.ScannerResult, files []string) <-chan core.StorageResult {
 
 	// Prepare the ScannerResult
@@ -99,7 +107,7 @@ func TestS3_Put_Missing_File_Error(t *testing.T) {
 	err = h.loadConfig()
 	require.NoError(t, err)
 
-	pipeline := config.Get().Pipelines[0]
+	pipeline := h.cfg.Pipelines[0]
 
 	err = h.initClient(t, pipeline.Processor.Storage.S3, pipeline.Processor.Retry)
 	require.NoError(t, err)
@@ -109,7 +117,8 @@ func TestS3_Put_Missing_File_Error(t *testing.T) {
 
 	file1 := h.createMockFile(t, path.Join(h.filesDir, "marker.mf"))
 	file2 := h.createMockFile(t, path.Join(h.filesDir, "file1.txt"))
-	files := []string{file1, file2}
+	missingFile := path.Join(h.filesDir, "missing.txt")
+	files := []string{file1, file2, missingFile}
 	marker := core.ScannerResult{Path: path.Join(h.filesDir, "marker.mf")}
 	stored := h.upload(t, handler, marker, files)
 
@@ -119,13 +128,11 @@ func TestS3_Put_Missing_File_Error(t *testing.T) {
 		if result.Error != nil {
 			require.Contains(t, result.Error.Error(), "candidate file is missing")
 			found = true
-		} else {
-			require.True(t, result.MarkerPath != files[2], "Expected error for missing file, but got result: %v", result)
 		}
 	}
 	require.True(t, found)
 
-	// Verify the uploaded file exists in the bucket
+	// Verify the uploaded files exist in the bucket
 	for _, file := range []string{file1, file2} {
 		h.verifyFile(t, file, true)
 		fsx.RemoveFile(file)
@@ -141,7 +148,7 @@ func TestS3_Put(t *testing.T) {
 	err = h.loadConfig()
 	require.NoError(t, err)
 
-	pipeline := config.Get().Pipelines[0]
+	pipeline := h.cfg.Pipelines[0]
 
 	err = h.initClient(t, pipeline.Processor.Storage.S3, pipeline.Processor.Retry)
 	require.NoError(t, err)
@@ -176,7 +183,7 @@ func TestGCS_Put(t *testing.T) {
 	err = h.loadConfig()
 	require.NoError(t, err)
 
-	pipeline := config.Get().Pipelines[0]
+	pipeline := h.cfg.Pipelines[0]
 
 	err = h.initClient(t, pipeline.Processor.Storage.GCS, pipeline.Processor.Retry)
 	require.NoError(t, err)

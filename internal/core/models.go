@@ -50,6 +50,7 @@ type ScannerResult struct {
 type Processor interface {
 	Info() string
 	Process(ctx context.Context, items <-chan ScannerResult, ech chan<- error)
+	Close() error
 }
 
 // ProcessorResult represents the result of processing a file through the processor pipeline.
@@ -85,6 +86,7 @@ type Storage interface {
 	Type() string
 	Initialize(ctx context.Context, maxAttempts int) error
 	Put(ctx context.Context, item ScannerResult, candidates []string, stored chan<- StorageResult)
+	Close() error
 }
 
 // StorageResult represents the result of a file storage operation.

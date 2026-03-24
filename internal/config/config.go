@@ -94,8 +94,27 @@ type StorageConfig struct {
 	S3 *BucketConfig
 	// GCS contains the Google Cloud Storage bucket configuration.
 	GCS *BucketConfig
+	// Blob contains the gocloud.dev/blob configuration for multicloud support (S3, GCS, Azure).
+	Blob *BlobConfig
 	// LocalDir contains the local directory configuration.
 	LocalDir *LocalDirConfig
+}
+
+// BlobConfig holds the configuration for gocloud.dev/blob storage.
+// The URL scheme determines the cloud provider:
+//   - "s3://bucket?region=us-east-1" for AWS S3
+//   - "gs://bucket" for Google Cloud Storage
+//   - "azblob://container" for Azure Blob Storage
+//
+// Credentials are resolved automatically via each provider's default chain,
+// including workload identity (EKS IRSA, GKE Workload Identity, Azure Managed Identity).
+type BlobConfig struct {
+	// Enabled indicates whether blob storage is enabled.
+	Enabled bool
+	// URL is the gocloud.dev bucket URL (e.g., "s3://my-bucket?region=us-east-1", "gs://my-bucket", "azblob://my-container").
+	URL string
+	// Prefix is the prefix for objects in the bucket.
+	Prefix string
 }
 
 // BucketConfig holds the configuration for an S3 or GCS bucket.
@@ -324,6 +343,9 @@ func initializeNestedStructs(cfg *Config) {
 		if pipeline.Processor.Storage.GCS == nil {
 			pipeline.Processor.Storage.GCS = &BucketConfig{}
 		}
+		if pipeline.Processor.Storage.Blob == nil {
+			pipeline.Processor.Storage.Blob = &BlobConfig{}
+		}
 		if pipeline.Processor.Storage.LocalDir == nil {
 			pipeline.Processor.Storage.LocalDir = &LocalDirConfig{}
 		}
@@ -333,15 +355,16 @@ func initializeNestedStructs(cfg *Config) {
 // overridePipelineConfigWithEnvVars overrides pipeline configuration values with environment variables.
 // We need this because currently viper won't override the array configuration elements using the env vars.
 func overridePipelineConfigWithEnvVars(cfg *Config) error {
-	if cfg.Pipelines != nil && len(cfg.Pipelines) > 0 {
+	if len(cfg.Pipelines) > 0 {
 		for _, pipeline := range cfg.Pipelines {
 
 			// set boolean fields using well-defined env vars
 			booleanFields := map[string]*bool{
-				"S3_ENABLED":  &pipeline.Processor.Storage.S3.Enabled,
-				"S3_USE_SSL":  &pipeline.Processor.Storage.S3.UseSSL,
-				"GCS_ENABLED": &pipeline.Processor.Storage.GCS.Enabled,
-				"GCS_USE_SSL": &pipeline.Processor.Storage.GCS.UseSSL,
+				"S3_ENABLED":   &pipeline.Processor.Storage.S3.Enabled,
+				"S3_USE_SSL":   &pipeline.Processor.Storage.S3.UseSSL,
+				"GCS_ENABLED":  &pipeline.Processor.Storage.GCS.Enabled,
+				"GCS_USE_SSL":  &pipeline.Processor.Storage.GCS.UseSSL,
+				"BLOB_ENABLED": &pipeline.Processor.Storage.Blob.Enabled,
 			}
 			for envVar, field := range booleanFields {
 				if envValue := os.Getenv(envVar); envValue != "" {
@@ -356,6 +379,7 @@ func overridePipelineConfigWithEnvVars(cfg *Config) error {
 
 			overrideBucketConfigWithEnv(pipeline.Processor.Storage.S3)
 			overrideBucketConfigWithEnv(pipeline.Processor.Storage.GCS)
+			overrideBlobConfigWithEnv(pipeline.Processor.Storage.Blob)
 		}
 	}
 
@@ -393,4 +417,14 @@ func overrideWithEnv(value string) string {
 		return envValue
 	}
 	return value
+}
+
+// overrideBlobConfigWithEnv overrides blob configuration values with environment variables.
+func overrideBlobConfigWithEnv(blob *BlobConfig) {
+	if blob == nil {
+		return
+	}
+
+	blob.URL = overrideWithEnv(blob.URL)
+	blob.Prefix = overrideWithEnv(blob.Prefix)
 }

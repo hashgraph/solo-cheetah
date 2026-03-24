@@ -36,6 +36,12 @@ func (h *handler) Type() string {
 	return h.storageType
 }
 
+// Close releases any resources held by the handler. The default implementation is a no-op.
+// Storage implementations that hold open connections (e.g., blobHandler) should override this.
+func (h *handler) Close() error {
+	return nil
+}
+
 // Put uploads a file to the storage and sends the result to the provided channel.
 //
 // Parameters:
