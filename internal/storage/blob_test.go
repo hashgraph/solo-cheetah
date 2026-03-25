@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/md5"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,12 +36,9 @@ func (m *mockBlobClient) Attributes(ctx context.Context, key string) (*blob.Attr
 	return args.Get(0).(*blob.Attributes), args.Error(1)
 }
 
-func (m *mockBlobClient) NewWriter(ctx context.Context, key string, opts *blob.WriterOptions) (*blob.Writer, error) {
-	args := m.Called(ctx, key, opts)
-	if args.Get(0) == nil {
-		return nil, args.Error(1)
-	}
-	return args.Get(0).(*blob.Writer), args.Error(1)
+func (m *mockBlobClient) Upload(ctx context.Context, key string, r io.Reader, opts *blob.WriterOptions) error {
+	args := m.Called(ctx, key, r, opts)
+	return args.Error(0)
 }
 
 func (m *mockBlobClient) Close() error {
@@ -162,7 +160,7 @@ func TestBlobHandler_SyncWithBlob_UploadsNewObject(t *testing.T) {
 	assert.Equal(t, int64(len(content)), attrs.Size)
 }
 
-func TestBlobHandler_SyncWithBlob_NewWriterError(t *testing.T) {
+func TestBlobHandler_SyncWithBlob_UploadError(t *testing.T) {
 	tempDir := t.TempDir()
 	srcFile := filepath.Join(tempDir, "source.txt")
 	require.NoError(t, os.WriteFile(srcFile, []byte("content"), 0644))
@@ -183,14 +181,14 @@ func TestBlobHandler_SyncWithBlob_NewWriterError(t *testing.T) {
 		blobConfig: config.BlobConfig{URL: "gs://test-bucket"},
 	}
 
-	objectName := "object-writer-error.txt"
+	objectName := "object-upload-error.txt"
 	mockClient.On("Attributes", mock.Anything, objectName).Return(nil, notFoundErr).Once()
-	mockClient.On("NewWriter", mock.Anything, objectName, mock.Anything).Return((*blob.Writer)(nil), fmt.Errorf("writer init failed")).Once()
+	mockClient.On("Upload", mock.Anything, objectName, mock.Anything, mock.Anything).Return(fmt.Errorf("upload failed")).Once()
 
 	info, err := h.syncWithBlob(context.Background(), srcFile, objectName)
 	assert.Error(t, err)
 	assert.Nil(t, info)
-	assert.Contains(t, err.Error(), "failed to create blob writer")
+	assert.Contains(t, err.Error(), "failed to upload to blob storage")
 	mockClient.AssertExpectations(t)
 }
 

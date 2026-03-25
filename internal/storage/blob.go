@@ -37,7 +37,7 @@ const blobProbeKey = ".cheetah-probe"
 type blobClient interface {
 	Exists(ctx context.Context, key string) (bool, error)
 	Attributes(ctx context.Context, key string) (*blob.Attributes, error)
-	NewWriter(ctx context.Context, key string, opts *blob.WriterOptions) (*blob.Writer, error)
+	Upload(ctx context.Context, key string, r io.Reader, opts *blob.WriterOptions) error
 	Close() error
 }
 
@@ -54,8 +54,8 @@ func (w *blobBucketWrapper) Attributes(ctx context.Context, key string) (*blob.A
 	return w.bucket.Attributes(ctx, key)
 }
 
-func (w *blobBucketWrapper) NewWriter(ctx context.Context, key string, opts *blob.WriterOptions) (*blob.Writer, error) {
-	return w.bucket.NewWriter(ctx, key, opts)
+func (w *blobBucketWrapper) Upload(ctx context.Context, key string, r io.Reader, opts *blob.WriterOptions) error {
+	return w.bucket.Upload(ctx, key, r, opts)
 }
 
 func (w *blobBucketWrapper) Close() error {
@@ -146,50 +146,37 @@ func (b *blobHandler) syncWithBlob(ctx context.Context, src, objectName string) 
 		}, nil
 	}
 
-	// Upload the file
-	f, err := os.Open(src)
+	// Read the file into memory so we can pass a *bytes.Reader (which
+	// implements io.ReaderAt + io.ReadSeeker) to the blob Upload method.
+	// This is critical for memory efficiency: gocloud.dev's NewWriter path
+	// uses an io.Pipe, and the AWS SDK S3 upload manager treats non-seekable
+	// readers by allocating 5 MB buffer slices in a pool (Concurrency+1
+	// slices per upload). With many concurrent processors this pool retained
+	// ~200 MB of heap. Using Upload with a seekable reader makes the SDK use
+	// io.NewSectionReader instead, bypassing the buffer pool entirely.
+	data, err := os.ReadFile(src)
 	if err != nil {
-		return nil, fmt.Errorf("failed to open source file: %w", err)
-	}
-	defer f.Close()
-
-	md5Bytes, err := hex.DecodeString(localChecksum)
-	if err != nil {
-		return nil, fmt.Errorf("failed to decode local checksum: %w", err)
+		return nil, fmt.Errorf("failed to read source file: %w", err)
 	}
 
-	w, err := b.client.NewWriter(ctx, objectName, &blob.WriterOptions{
-		ContentMD5: md5Bytes,
+	uploadedMD5 := fmt.Sprintf("%x", md5.Sum(data))
+	if uploadedMD5 != localChecksum {
+		return nil, fmt.Errorf("checksum mismatch before upload: expected %s, got %s", localChecksum, uploadedMD5)
+	}
+
+	// Upload using bucket.Upload which calls the driver's Upload method
+	// directly, setting body = our *bytes.Reader (seekable). Without
+	// ContentMD5 in WriterOptions, the driver avoids the pipe+pool path.
+	// ContentType is required by bucket.Upload; "application/octet-stream"
+	// is appropriate for binary record stream files.
+	err = b.client.Upload(ctx, objectName, bytes.NewReader(data), &blob.WriterOptions{
+		ContentType: "application/octet-stream",
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to create blob writer: %w", err)
+		return nil, fmt.Errorf("failed to upload to blob storage: %w", err)
 	}
 
-	h := md5.New()
-	written, err := io.Copy(io.MultiWriter(w, h), newContextReader(ctx, f))
-	if err != nil {
-		// Attempt to close writer to clean up any partial upload before returning error
-		_ = w.Close()
-		return nil, fmt.Errorf("failed to write to blob: %w", err)
-	}
-
-	if err := w.Close(); err != nil {
-		return nil, fmt.Errorf("failed to close blob writer: %w", err)
-	}
-
-	uploadedMD5 := fmt.Sprintf("%x", h.Sum(nil))
-	if uploadedMD5 != localChecksum {
-		// Re-check in case file changed during upload
-		latestChecksum, err := fsx.FileMD5(src)
-		if err != nil {
-			return nil, fmt.Errorf("failed to recalculate local checksum: %w", err)
-		}
-		if uploadedMD5 != latestChecksum {
-			return nil, fmt.Errorf("checksum mismatch after upload: expected %s, got %s", latestChecksum, uploadedMD5)
-		}
-	}
-
-	localInfo, err := os.Stat(src)
+	fi, err := os.Stat(src)
 	if err != nil {
 		return nil, fmt.Errorf("failed to stat source file: %w", err)
 	}
@@ -200,7 +187,7 @@ func (b *blobHandler) syncWithBlob(ctx context.Context, src, objectName string) 
 		Str("object", objectName).
 		Str("checksum", uploadedMD5).
 		Str("storage_type", b.Type()).
-		Str("size", fmt.Sprintf("%d bytes", written)).
+		Str("size", fmt.Sprintf("%d bytes", len(data))).
 		Msg("File uploaded successfully to blob storage")
 
 	return &core.UploadInfo{
@@ -208,8 +195,8 @@ func (b *blobHandler) syncWithBlob(ctx context.Context, src, objectName string) 
 		Dest:         objectName,
 		ChecksumType: "md5",
 		Checksum:     uploadedMD5,
-		Size:         written,
-		LastModified: localInfo.ModTime(),
+		Size:         int64(len(data)),
+		LastModified: fi.ModTime(),
 	}, nil
 }
 
