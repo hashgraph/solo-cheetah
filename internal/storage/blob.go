@@ -115,19 +115,32 @@ func (b *blobHandler) syncWithBlob(ctx context.Context, src, objectName string) 
 		Str("storage_type", b.Type()).
 		Msg("Attempting to sync file with blob storage")
 
-	localChecksum, err := fsx.FileMD5(src)
+	// Open the file once upfront and capture stat info before any upload.
+	// This ensures the returned LastModified matches the content we upload,
+	// and avoids buffering the entire file in memory.
+	f, err := os.Open(src)
 	if err != nil {
+		return nil, fmt.Errorf("failed to open source file: %w", err)
+	}
+	defer fsx.CloseFile(f)
+
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("failed to stat source file: %w", err)
+	}
+
+	// Compute MD5 by streaming through the file handle.
+	hash := md5.New()
+	if _, err := io.Copy(hash, newContextReader(ctx, f)); err != nil {
 		return nil, fmt.Errorf("failed to calculate local checksum: %w", err)
 	}
+	localMD5Bytes := hash.Sum(nil)
+	localChecksum := hex.EncodeToString(localMD5Bytes)
 
 	// Check if object already exists with same checksum
 	attrs, err := b.client.Attributes(ctx, objectName)
 	if err != nil && gcerrors.Code(err) != gcerrors.NotFound {
 		return nil, fmt.Errorf("failed to check existing object %q: %w", objectName, err)
-	}
-	localMD5Bytes, err2 := hex.DecodeString(localChecksum)
-	if err2 != nil {
-		return nil, fmt.Errorf("failed to decode local checksum: %w", err2)
 	}
 	if err == nil && bytes.Equal(attrs.MD5, localMD5Bytes) {
 		logx.As().Info().
@@ -146,56 +159,40 @@ func (b *blobHandler) syncWithBlob(ctx context.Context, src, objectName string) 
 		}, nil
 	}
 
-	// Read the file into memory so we can pass a *bytes.Reader (which
-	// implements io.ReaderAt + io.ReadSeeker) to the blob Upload method.
-	// This is critical for memory efficiency: gocloud.dev's NewWriter path
-	// uses an io.Pipe, and the AWS SDK S3 upload manager treats non-seekable
-	// readers by allocating 5 MB buffer slices in a pool (Concurrency+1
-	// slices per upload). With many concurrent processors this pool retained
-	// ~200 MB of heap. Using Upload with a seekable reader makes the SDK use
-	// io.NewSectionReader instead, bypassing the buffer pool entirely.
-	data, err := os.ReadFile(src)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read source file: %w", err)
-	}
-
-	uploadedMD5 := fmt.Sprintf("%x", md5.Sum(data))
-	if uploadedMD5 != localChecksum {
-		return nil, fmt.Errorf("checksum mismatch before upload: expected %s, got %s", localChecksum, uploadedMD5)
+	// Seek back to the beginning for upload. The *os.File is seekable,
+	// so the SDK uses io.NewSectionReader instead of allocating buffer
+	// pool slices, keeping memory usage constant regardless of concurrency.
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, fmt.Errorf("failed to seek source file: %w", err)
 	}
 
 	// Upload using bucket.Upload which calls the driver's Upload method
-	// directly, setting body = our *bytes.Reader (seekable). Without
+	// directly, setting body = our *os.File (seekable). Without
 	// ContentMD5 in WriterOptions, the driver avoids the pipe+pool path.
 	// ContentType is required by bucket.Upload; "application/octet-stream"
 	// is appropriate for binary record stream files.
-	err = b.client.Upload(ctx, objectName, bytes.NewReader(data), &blob.WriterOptions{
+	err = b.client.Upload(ctx, objectName, f, &blob.WriterOptions{
 		ContentType: "application/octet-stream",
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to upload to blob storage: %w", err)
 	}
 
-	fi, err := os.Stat(src)
-	if err != nil {
-		return nil, fmt.Errorf("failed to stat source file: %w", err)
-	}
-
 	logx.As().Info().
 		Str("id", b.Info()).
 		Str("src", src).
 		Str("object", objectName).
-		Str("checksum", uploadedMD5).
+		Str("checksum", localChecksum).
 		Str("storage_type", b.Type()).
-		Str("size", fmt.Sprintf("%d bytes", len(data))).
+		Str("size", fmt.Sprintf("%d bytes", fi.Size())).
 		Msg("File uploaded successfully to blob storage")
 
 	return &core.UploadInfo{
 		Src:          src,
 		Dest:         objectName,
 		ChecksumType: "md5",
-		Checksum:     uploadedMD5,
-		Size:         int64(len(data)),
+		Checksum:     localChecksum,
+		Size:         fi.Size(),
 		LastModified: fi.ModTime(),
 	}, nil
 }
