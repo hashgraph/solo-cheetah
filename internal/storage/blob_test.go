@@ -259,6 +259,138 @@ func TestBlobHandler_Close(t *testing.T) {
 	})
 }
 
+func TestBlobHandler_SyncWithBlob_ChecksumMismatchRetriesThenFails(t *testing.T) {
+	tempDir := t.TempDir()
+	srcFile := filepath.Join(tempDir, "source.txt")
+	content := []byte("original content")
+	require.NoError(t, os.WriteFile(srcFile, content, 0644))
+
+	memBucket := memblob.OpenBucket(nil)
+	_, notFoundErr := memBucket.Attributes(context.Background(), "nonexistent")
+	memBucket.Close()
+
+	wrongMD5 := md5.Sum([]byte("different content"))
+
+	mockClient := new(mockBlobClient)
+	h := &blobHandler{
+		handler: &handler{
+			id:          "blob-handler",
+			storageType: TypeBlob,
+			rootDir:     tempDir,
+		},
+		client:     mockClient,
+		blobConfig: config.BlobConfig{URL: "gs://test-bucket"},
+	}
+
+	objectName := "object-mismatch.txt"
+	// Each retry cycle: pre-upload Attributes (not found) → Upload → post-upload Attributes (wrong MD5)
+	// Total attempts = 1 initial + maxUploadVerifyRetries retries = 3
+	for i := 0; i < maxUploadVerifyRetries+1; i++ {
+		mockClient.On("Attributes", mock.Anything, objectName).Return(nil, notFoundErr).Once()
+		mockClient.On("Upload", mock.Anything, objectName, mock.Anything, mock.Anything).Return(nil).Once()
+		mockClient.On("Attributes", mock.Anything, objectName).Return(&blob.Attributes{
+			Size: int64(len(content)),
+			MD5:  wrongMD5[:],
+		}, nil).Once()
+	}
+
+	info, err := h.syncWithBlob(context.Background(), srcFile, objectName)
+	assert.Error(t, err)
+	assert.Nil(t, info)
+	assert.Contains(t, err.Error(), "upload verification failed after")
+	assert.Contains(t, err.Error(), "checksum mismatch after upload")
+	mockClient.AssertExpectations(t)
+}
+
+func TestBlobHandler_SyncWithBlob_MismatchSucceedsOnRetry(t *testing.T) {
+	tempDir := t.TempDir()
+	srcFile := filepath.Join(tempDir, "source.txt")
+	content := []byte("original content")
+	require.NoError(t, os.WriteFile(srcFile, content, 0644))
+
+	localChecksum, err := fsx.FileMD5(srcFile)
+	require.NoError(t, err)
+	correctMD5 := md5.Sum(content)
+
+	memBucket := memblob.OpenBucket(nil)
+	_, notFoundErr := memBucket.Attributes(context.Background(), "nonexistent")
+	memBucket.Close()
+
+	wrongMD5 := md5.Sum([]byte("different content"))
+
+	mockClient := new(mockBlobClient)
+	h := &blobHandler{
+		handler: &handler{
+			id:          "blob-handler",
+			storageType: TypeBlob,
+			rootDir:     tempDir,
+		},
+		client:     mockClient,
+		blobConfig: config.BlobConfig{URL: "gs://test-bucket"},
+	}
+
+	objectName := "object-retry-success.txt"
+	// First attempt: mismatch
+	mockClient.On("Attributes", mock.Anything, objectName).Return(nil, notFoundErr).Once()
+	mockClient.On("Upload", mock.Anything, objectName, mock.Anything, mock.Anything).Return(nil).Once()
+	mockClient.On("Attributes", mock.Anything, objectName).Return(&blob.Attributes{
+		Size: int64(len(content)),
+		MD5:  wrongMD5[:],
+	}, nil).Once()
+	// Second attempt: succeeds
+	mockClient.On("Attributes", mock.Anything, objectName).Return(nil, notFoundErr).Once()
+	mockClient.On("Upload", mock.Anything, objectName, mock.Anything, mock.Anything).Return(nil).Once()
+	mockClient.On("Attributes", mock.Anything, objectName).Return(&blob.Attributes{
+		Size: int64(len(content)),
+		MD5:  correctMD5[:],
+	}, nil).Once()
+
+	info, err := h.syncWithBlob(context.Background(), srcFile, objectName)
+	require.NoError(t, err)
+	require.NotNil(t, info)
+	assert.Equal(t, localChecksum, info.Checksum)
+	assert.Equal(t, int64(len(content)), info.Size)
+	mockClient.AssertExpectations(t)
+}
+
+func TestBlobHandler_SyncWithBlob_SizeMismatchRetriesThenFails(t *testing.T) {
+	tempDir := t.TempDir()
+	srcFile := filepath.Join(tempDir, "source.txt")
+	content := []byte("original content")
+	require.NoError(t, os.WriteFile(srcFile, content, 0644))
+
+	memBucket := memblob.OpenBucket(nil)
+	_, notFoundErr := memBucket.Attributes(context.Background(), "nonexistent")
+	memBucket.Close()
+
+	mockClient := new(mockBlobClient)
+	h := &blobHandler{
+		handler: &handler{
+			id:          "blob-handler",
+			storageType: TypeBlob,
+			rootDir:     tempDir,
+		},
+		client:     mockClient,
+		blobConfig: config.BlobConfig{URL: "gs://test-bucket"},
+	}
+
+	objectName := "object-size-mismatch.txt"
+	for i := 0; i < maxUploadVerifyRetries+1; i++ {
+		mockClient.On("Attributes", mock.Anything, objectName).Return(nil, notFoundErr).Once()
+		mockClient.On("Upload", mock.Anything, objectName, mock.Anything, mock.Anything).Return(nil).Once()
+		mockClient.On("Attributes", mock.Anything, objectName).Return(&blob.Attributes{
+			Size: 999,
+		}, nil).Once()
+	}
+
+	info, err := h.syncWithBlob(context.Background(), srcFile, objectName)
+	assert.Error(t, err)
+	assert.Nil(t, info)
+	assert.Contains(t, err.Error(), "upload verification failed after")
+	assert.Contains(t, err.Error(), "size mismatch after upload")
+	mockClient.AssertExpectations(t)
+}
+
 func TestSanitizeBlobURL(t *testing.T) {
 	tests := []struct {
 		name     string

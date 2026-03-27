@@ -33,6 +33,9 @@ import (
 // This key is only used for an Exists() check — no object is created.
 const blobProbeKey = ".cheetah-probe"
 
+// emptyMD5 is MD5 of zero bytes; some backends return this regardless of content.
+var emptyMD5 = md5.Sum(nil)
+
 // blobClient abstracts gocloud.dev/blob.Bucket operations for testing.
 type blobClient interface {
 	Exists(ctx context.Context, key string) (bool, error)
@@ -106,6 +109,8 @@ func (cr *contextReader) Read(p []byte) (int, error) {
 	}
 }
 
+const maxUploadVerifyRetries = 2
+
 // syncWithBlob uploads a file to the cloud bucket. Skips upload if the file already exists with the same MD5.
 func (b *blobHandler) syncWithBlob(ctx context.Context, src, objectName string) (*core.UploadInfo, error) {
 	logx.As().Info().
@@ -115,32 +120,55 @@ func (b *blobHandler) syncWithBlob(ctx context.Context, src, objectName string) 
 		Str("storage_type", b.Type()).
 		Msg("Attempting to sync file with blob storage")
 
-	// Open the file once upfront and capture stat info before any upload.
-	// This ensures the returned LastModified matches the content we upload,
-	// and avoids buffering the entire file in memory.
+	var lastErr error
+	for attempt := 0; attempt <= maxUploadVerifyRetries; attempt++ {
+		if attempt > 0 {
+			logx.As().Warn().
+				Str("id", b.Info()).
+				Str("src", src).
+				Str("object", objectName).
+				Int("attempt", attempt+1).
+				Err(lastErr).
+				Msg("Retrying upload after post-upload verification mismatch")
+		}
+
+		info, mismatch, err := b.uploadAndVerify(ctx, src, objectName)
+		if err != nil && !mismatch {
+			return nil, err
+		}
+		if err == nil {
+			return info, nil
+		}
+		lastErr = err
+	}
+
+	return nil, fmt.Errorf("upload verification failed after %d attempts: %w", maxUploadVerifyRetries+1, lastErr)
+}
+
+// uploadAndVerify performs a single upload attempt with post-upload verification.
+// Returns mismatch=true for retriable verification failures.
+func (b *blobHandler) uploadAndVerify(ctx context.Context, src, objectName string) (*core.UploadInfo, bool, error) {
 	f, err := os.Open(src)
 	if err != nil {
-		return nil, fmt.Errorf("failed to open source file: %w", err)
+		return nil, false, fmt.Errorf("failed to open source file: %w", err)
 	}
 	defer fsx.CloseFile(f)
 
 	fi, err := f.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("failed to stat source file: %w", err)
+		return nil, false, fmt.Errorf("failed to stat source file: %w", err)
 	}
 
-	// Compute MD5 by streaming through the file handle.
 	hash := md5.New()
 	if _, err := io.Copy(hash, newContextReader(ctx, f)); err != nil {
-		return nil, fmt.Errorf("failed to calculate local checksum: %w", err)
+		return nil, false, fmt.Errorf("failed to calculate local checksum: %w", err)
 	}
 	localMD5Bytes := hash.Sum(nil)
 	localChecksum := hex.EncodeToString(localMD5Bytes)
 
-	// Check if object already exists with same checksum
 	attrs, err := b.client.Attributes(ctx, objectName)
 	if err != nil && gcerrors.Code(err) != gcerrors.NotFound {
-		return nil, fmt.Errorf("failed to check existing object %q: %w", objectName, err)
+		return nil, false, fmt.Errorf("failed to check existing object %q: %w", objectName, err)
 	}
 	if err == nil && bytes.Equal(attrs.MD5, localMD5Bytes) {
 		logx.As().Info().
@@ -156,26 +184,59 @@ func (b *blobHandler) syncWithBlob(ctx context.Context, src, objectName string) 
 			Checksum:     localChecksum,
 			Size:         attrs.Size,
 			LastModified: attrs.ModTime,
-		}, nil
+		}, false, nil
 	}
 
-	// Seek back to the beginning for upload. The *os.File is seekable,
-	// so the SDK uses io.NewSectionReader instead of allocating buffer
-	// pool slices, keeping memory usage constant regardless of concurrency.
+	// Seek back to start; *os.File is seekable so the SDK avoids buffer pool allocation.
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return nil, fmt.Errorf("failed to seek source file: %w", err)
+		return nil, false, fmt.Errorf("failed to seek source file: %w", err)
 	}
 
-	// Upload using bucket.Upload which calls the driver's Upload method
-	// directly, setting body = our *os.File (seekable). Without
-	// ContentMD5 in WriterOptions, the driver avoids the pipe+pool path.
-	// ContentType is required by bucket.Upload; "application/octet-stream"
-	// is appropriate for binary record stream files.
 	err = b.client.Upload(ctx, objectName, f, &blob.WriterOptions{
 		ContentType: "application/octet-stream",
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to upload to blob storage: %w", err)
+		return nil, false, fmt.Errorf("failed to upload to blob storage: %w", err)
+	}
+
+	// Post-upload verification: compare remote size and MD5 against local.
+	remoteAttrs, err := b.client.Attributes(ctx, objectName)
+	if err != nil {
+		logx.As().Warn().
+			Str("id", b.Info()).
+			Str("object", objectName).
+			Err(err).
+			Msg("Failed to verify remote attributes after upload, skipping server-side validation")
+	} else {
+		if remoteAttrs.Size != fi.Size() {
+			logx.As().Warn().
+				Str("id", b.Info()).
+				Str("src", src).
+				Str("object", objectName).
+				Int64("file_size_in_bucket", remoteAttrs.Size).
+				Int64("file_size_local", fi.Size()).
+				Msg("Size mismatch after upload")
+			return nil, true, fmt.Errorf(
+				"size mismatch after upload: file_size_in_bucket = %d, file_size_local = %d",
+				remoteAttrs.Size, fi.Size(),
+			)
+		}
+		if len(remoteAttrs.MD5) > 0 && !bytes.Equal(remoteAttrs.MD5, emptyMD5[:]) && !bytes.Equal(remoteAttrs.MD5, localMD5Bytes) {
+			remoteMD5 := hex.EncodeToString(remoteAttrs.MD5)
+			logx.As().Warn().
+				Str("id", b.Info()).
+				Str("src", src).
+				Str("object", objectName).
+				Str("expected_md5", localChecksum).
+				Str("actual_md5", remoteMD5).
+				Int64("file_size_in_bucket", remoteAttrs.Size).
+				Int64("file_size_local", fi.Size()).
+				Msg("Checksum mismatch after upload")
+			return nil, true, fmt.Errorf(
+				"checksum mismatch after upload: expected %s, got %s (file_size_in_bucket = %d, file_size_local = %d)",
+				localChecksum, remoteMD5, remoteAttrs.Size, fi.Size(),
+			)
+		}
 	}
 
 	logx.As().Info().
@@ -194,7 +255,7 @@ func (b *blobHandler) syncWithBlob(ctx context.Context, src, objectName string) 
 		Checksum:     localChecksum,
 		Size:         fi.Size(),
 		LastModified: fi.ModTime(),
-	}, nil
+	}, false, nil
 }
 
 const (
