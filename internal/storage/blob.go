@@ -202,41 +202,36 @@ func (b *blobHandler) uploadAndVerify(ctx context.Context, src, objectName strin
 	// Post-upload verification: compare remote size and MD5 against local.
 	remoteAttrs, err := b.client.Attributes(ctx, objectName)
 	if err != nil {
+		return nil, true, fmt.Errorf("failed to verify remote attributes after upload: %w", err)
+	}
+	if remoteAttrs.Size != fi.Size() {
 		logx.As().Warn().
 			Str("id", b.Info()).
+			Str("src", src).
 			Str("object", objectName).
-			Err(err).
-			Msg("Failed to verify remote attributes after upload, skipping server-side validation")
-	} else {
-		if remoteAttrs.Size != fi.Size() {
-			logx.As().Warn().
-				Str("id", b.Info()).
-				Str("src", src).
-				Str("object", objectName).
-				Int64("file_size_in_bucket", remoteAttrs.Size).
-				Int64("file_size_local", fi.Size()).
-				Msg("Size mismatch after upload")
-			return nil, true, fmt.Errorf(
-				"size mismatch after upload: file_size_in_bucket = %d, file_size_local = %d",
-				remoteAttrs.Size, fi.Size(),
-			)
-		}
-		if len(remoteAttrs.MD5) > 0 && !bytes.Equal(remoteAttrs.MD5, emptyMD5[:]) && !bytes.Equal(remoteAttrs.MD5, localMD5Bytes) {
-			remoteMD5 := hex.EncodeToString(remoteAttrs.MD5)
-			logx.As().Warn().
-				Str("id", b.Info()).
-				Str("src", src).
-				Str("object", objectName).
-				Str("expected_md5", localChecksum).
-				Str("actual_md5", remoteMD5).
-				Int64("file_size_in_bucket", remoteAttrs.Size).
-				Int64("file_size_local", fi.Size()).
-				Msg("Checksum mismatch after upload")
-			return nil, true, fmt.Errorf(
-				"checksum mismatch after upload: expected %s, got %s (file_size_in_bucket = %d, file_size_local = %d)",
-				localChecksum, remoteMD5, remoteAttrs.Size, fi.Size(),
-			)
-		}
+			Int64("file_size_in_bucket", remoteAttrs.Size).
+			Int64("file_size_local", fi.Size()).
+			Msg("Size mismatch after upload")
+		return nil, true, fmt.Errorf(
+			"size mismatch after upload: file_size_in_bucket = %d, file_size_local = %d",
+			remoteAttrs.Size, fi.Size(),
+		)
+	}
+	if len(remoteAttrs.MD5) > 0 && !bytes.Equal(remoteAttrs.MD5, emptyMD5[:]) && !bytes.Equal(remoteAttrs.MD5, localMD5Bytes) {
+		remoteMD5 := hex.EncodeToString(remoteAttrs.MD5)
+		logx.As().Warn().
+			Str("id", b.Info()).
+			Str("src", src).
+			Str("object", objectName).
+			Str("expected_md5", localChecksum).
+			Str("actual_md5", remoteMD5).
+			Int64("file_size_in_bucket", remoteAttrs.Size).
+			Int64("file_size_local", fi.Size()).
+			Msg("Checksum mismatch after upload")
+		return nil, true, fmt.Errorf(
+			"checksum mismatch after upload: expected %s, got %s (file_size_in_bucket = %d, file_size_local = %d)",
+			localChecksum, remoteMD5, remoteAttrs.Size, fi.Size(),
+		)
 	}
 
 	logx.As().Info().
