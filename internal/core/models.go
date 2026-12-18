@@ -76,7 +76,7 @@ type ProcessorResult struct {
 // Methods:
 //   - Info: Returns a unique identifier or description of the storage handler.
 //   - Type: Returns the type of storage (e.g., "S3", "Local").
-//   - Put: Handles the storage of a file, taking a ScannerResult as input and sending the result to a channel.
+//   - Put: Uploads a marker's candidate files, sending the result to a channel.
 //
 // Notes:
 //   - Implementations of this interface are responsible for storing files and reporting the results of the operation.
@@ -85,7 +85,7 @@ type Storage interface {
 	Info() string
 	Type() string
 	Initialize(ctx context.Context, maxAttempts int) error
-	Put(ctx context.Context, item ScannerResult, candidates []string, stored chan<- StorageResult)
+	Put(ctx context.Context, item ScannerResult, candidates []UploadCandidate, stored chan<- StorageResult)
 	Close() error
 }
 
@@ -109,10 +109,31 @@ type StorageResult struct {
 	Handler       string
 }
 
+// UploadCandidate is one file to upload for a marker.
+//
+// For a file uploaded as found, Src, Name and Origin are the same path. For a file converted before upload (e.g. gzip
+// re-compressed as zstd), Src is the converted file in the staging directory, Name is the path under the scanner
+// directory the destination is computed from (the original path with the new extension), and Origin is the scanned
+// file the conversion was made from.
+type UploadCandidate struct {
+	// Src is the file to read and upload.
+	Src string
+	// Name is the path, under the scanner directory, that the storage computes the destination from.
+	Name string
+	// Origin is the scanned file this candidate stands for; it is removed once every storage has uploaded it.
+	Origin string
+}
+
+// NewUploadCandidate returns the candidate for a file uploaded as found: Src, Name and Origin are all path.
+func NewUploadCandidate(path string) UploadCandidate {
+	return UploadCandidate{Src: path, Name: path, Origin: path}
+}
+
 // UploadInfo represents metadata about a file upload operation.
 //
 // Fields:
-//   - Src: The source directory of the file being uploaded.
+//   - Src: The path of the file that was read and uploaded.
+//   - Origin: The scanned file the upload stands for; differs from Src when the file was converted before upload.
 //   - Dest: The destination directory where the file was uploaded.
 //   - ChecksumType: The type of checksum used (e.g., "md5").
 //   - Checksum: The checksum value of the uploaded file.
@@ -123,6 +144,7 @@ type StorageResult struct {
 //   - This struct is used to provide detailed information about a file upload operation.
 type UploadInfo struct {
 	Src          string
+	Origin       string
 	Dest         string
 	ChecksumType string
 	Checksum     string

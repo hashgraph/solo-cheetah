@@ -9,6 +9,7 @@
   - [Pipelines](#pipelines)
   - [Scanner Configuration](#scanner-configuration)
   - [Processor Configuration](#processor-configuration)
+  - [Gzip to Zstd Conversion](#gzip-to-zstd-conversion)
   - [Storage Configuration](#storage-configuration)
   - [Multiple Pipelines](#multiple-pipelines)
 - [Best Practices](#best-practices)
@@ -201,6 +202,47 @@ fileMatcherConfigs:
     patterns: ["sidecar/{{.markerName}}_##.rcd.gz"]
 ```
 This will find both the basic files AND the sequential sidecar files.
+
+### Gzip to Zstd Conversion
+
+A storage target can receive gzip files re-compressed as zstd. Conversion is **disabled by default** and is turned on
+per target, so one pipeline can send `.rcd.gz` to one target and `.rcd.zstd` to another.
+
+```yaml
+processor:
+  conversion:                          # Used only when a target sets gzipToZstd
+    stagingDir: /var/lib/cheetah/staging   # Default: cheetah-staging under $TMPDIR (or /tmp)
+    zstdLevel: default                 # fastest | default | better | best (default: default)
+  storage:
+    blob:
+      enabled: true
+      url: BLOB_URL
+      gzipToZstd: true                 # This target receives .zstd
+    localDir:
+      enabled: true
+      path: /backup/recordStreams
+      gzipToZstd: false                # This target receives the original .gz (the default)
+```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `storage.<target>.gzipToZstd` | bool | `false` | On `s3`, `gcs`, `blob` or `localDir`. The target receives each matched `.gz` file as `<name>.zstd`, e.g. `2026-12-17T00_00_00Z.rcd.gz` is stored as `2026-12-17T00_00_00Z.rcd.zstd`. |
+| `conversion.stagingDir` | string | `$TMPDIR/cheetah-staging` | Where converted files are written before upload. Must be **outside** `scanner.directory`. Each processor uses its own subdirectory, `<stagingDir>/processor-<n>-<pipeline>`. |
+| `conversion.zstdLevel` | string | `default` | zstd encoder level: `fastest`, `default`, `better` or `best` (case-insensitive). |
+
+How it works:
+
+- Only files whose name ends in `.gz` (case-sensitive) are converted. Marker files and other matched files (e.g.
+  `.rcd_sig`) go to every target unchanged.
+- Each `.gz` file is converted once per marker, before any upload starts, however many targets use it.
+- The source `.gz` file is never modified. After every target has uploaded successfully, it is removed along with the
+  marker, as without conversion. The staged `.zstd` copies are deleted once the uploads finish, whether they succeeded
+  or not.
+- A corrupt or truncated gzip file (bad header, CRC-32 or size) fails the marker for **every** target. Nothing is
+  uploaded, and the marker is retried on the next scan.
+- Size the staging directory for `maxProcessors` × the largest marker's converted files. Staged files left by a crash
+  are removed when the processor next starts.
+- The conversion keys are validated only when an enabled target sets `gzipToZstd`.
 
 ### Storage Configuration
 Define where files are uploaded.
@@ -465,7 +507,7 @@ Changes to the configuration file are automatically detected and applied without
 ### What Can Be Reloaded?
 ✅ Pipeline settings (enabled, intervals, batch sizes)  
 ✅ Storage configuration (buckets, paths, credentials)  
-✅ Processor settings (max processors, matchers)  
+✅ Processor settings (max processors, matchers, `conversion`, each target's `gzipToZstd`)  
 ✅ Scanner patterns and directories  
 
 ### What Requires Restart?

@@ -20,7 +20,7 @@ import (
 type mockStorage struct {
 	id          string
 	storageType string
-	putFunc     func(ctx context.Context, item core.ScannerResult, candidates []string, stored chan<- core.StorageResult)
+	putFunc     func(ctx context.Context, item core.ScannerResult, candidates []core.UploadCandidate, stored chan<- core.StorageResult)
 }
 
 func (m *mockStorage) Initialize(ctx context.Context, maxAttempts int) error {
@@ -39,7 +39,7 @@ func (m *mockStorage) Close() error {
 	return nil
 }
 
-func (m *mockStorage) Put(ctx context.Context, item core.ScannerResult, candidates []string, stored chan<- core.StorageResult) {
+func (m *mockStorage) Put(ctx context.Context, item core.ScannerResult, candidates []core.UploadCandidate, stored chan<- core.StorageResult) {
 	if m.putFunc != nil {
 		m.putFunc(ctx, item, candidates, stored)
 	} else {
@@ -77,8 +77,8 @@ func TestProcess_Upload_Success(t *testing.T) {
 	close(items)
 
 	ctx := context.Background()
-	storages := []core.Storage{
-		&mockStorage{id: "mock-storage-1", storageType: "S3"},
+	targets := []Target{
+		{Storage: &mockStorage{id: "mock-storage-1", storageType: "S3"}},
 	}
 
 	delay := 150 * time.Millisecond
@@ -94,7 +94,7 @@ func TestProcess_Upload_Success(t *testing.T) {
 			Patterns:    []string{".txt"},
 		},
 	}
-	p, err := newProcessor("test-processor", storages, fileMatcherConfigs, delay, delay, mc)
+	p, err := newProcessor("test-processor", targets, fileMatcherConfigs, delay, delay, mc)
 	require.NoError(t, err)
 
 	stored := p.upload(ctx, items)
@@ -140,9 +140,9 @@ func TestProcess_Upload_Failure(t *testing.T) {
 	defer cancel()
 
 	// Execute the upload function
-	storages := []core.Storage{
-		&mockStorage{id: "mock-storage-1", storageType: "S3",
-			putFunc: func(ctx context.Context, item core.ScannerResult, candidates []string, stored chan<- core.StorageResult) {
+	targets := []Target{
+		{Storage: &mockStorage{id: "mock-storage-1", storageType: "S3",
+			putFunc: func(ctx context.Context, item core.ScannerResult, candidates []core.UploadCandidate, stored chan<- core.StorageResult) {
 				// Default behavior for testing
 				stored <- core.StorageResult{
 					Error:      fmt.Errorf("failed to upload"),
@@ -150,7 +150,7 @@ func TestProcess_Upload_Failure(t *testing.T) {
 					Type:       "S3",
 					Handler:    "mock-storage-1",
 				}
-			}},
+			}}},
 	}
 
 	delay := time.Millisecond * 150
@@ -161,7 +161,7 @@ func TestProcess_Upload_Failure(t *testing.T) {
 			Patterns:    []string{".txt"},
 		},
 	}
-	p, err := newProcessor("test-processor", storages, fileMatcherConfigs, delay, delay, mc)
+	p, err := newProcessor("test-processor", targets, fileMatcherConfigs, delay, delay, mc)
 	assert.NoError(t, err)
 	stored := p.upload(ctx, items)
 
@@ -279,7 +279,7 @@ func TestProcess_Remove_Failure(t *testing.T) {
 }
 
 func TestNewProcessor_DelayParsing(t *testing.T) {
-	var storages []core.Storage
+	var targets []Target
 	fileMatcherConfigs := []config.FileMatcherConfig{
 		{
 			MatcherType: matcher.FileMatcherBasic,
@@ -293,28 +293,28 @@ func TestNewProcessor_DelayParsing(t *testing.T) {
 		FileMatcherConfigs: fileMatcherConfigs,
 	}
 
-	p, err := NewProcessor("test", storages, pc)
+	p, err := NewProcessor("test", targets, pc)
 	assert.NoError(t, err)
 	assert.NotNil(t, p)
 	assert.Equal(t, 250*time.Millisecond, p.(*processor).flushDelay)
 
 	// Default flushDelay (0)
 	pc.FlushDelay = "0ms"
-	p, err = NewProcessor("test", storages, pc)
+	p, err = NewProcessor("test", targets, pc)
 	assert.NoError(t, err)
 	assert.NotNil(t, p)
 	assert.Equal(t, time.Millisecond*0, p.(*processor).flushDelay)
 
 	// Default flushDelay (empty string)
 	pc.FlushDelay = ""
-	p, err = NewProcessor("test", storages, pc)
+	p, err = NewProcessor("test", targets, pc)
 	assert.NoError(t, err)
 	assert.NotNil(t, p)
 	assert.Equal(t, 150*time.Millisecond, p.(*processor).flushDelay)
 
 	// Invalid flushDelay
 	pc.FlushDelay = "notaduration"
-	p, err = NewProcessor("test", storages, pc)
+	p, err = NewProcessor("test", targets, pc)
 	assert.Error(t, err)
 	assert.Nil(t, p)
 }

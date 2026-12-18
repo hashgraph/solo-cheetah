@@ -49,7 +49,7 @@ func Test_handler_Put(t *testing.T) {
 	// Execute the Put function
 	go func() {
 		defer close(stored)
-		h.Put(ctx, core.ScannerResult{Path: markerFile}, []string{dataFile, markerFile}, stored)
+		h.Put(ctx, core.ScannerResult{Path: markerFile}, asCandidates(dataFile, markerFile), stored)
 	}()
 
 	// Verify the result
@@ -90,7 +90,7 @@ func Test_handler_Put_Missing_File(t *testing.T) {
 	// Execute the Put function
 	go func() {
 		defer close(stored)
-		h.Put(ctx, core.ScannerResult{Path: markerFile}, []string{markerFile, filepath.Join(tempDir, "file.data")}, stored)
+		h.Put(ctx, core.ScannerResult{Path: markerFile}, asCandidates(markerFile, filepath.Join(tempDir, "file.data")), stored)
 	}()
 
 	// Verify the result
@@ -138,7 +138,7 @@ func Test_handler_Put_Upload_Failed(t *testing.T) {
 	// Execute the Put function
 	go func() {
 		defer close(stored)
-		h.Put(ctx, core.ScannerResult{Path: markerFile}, []string{markerFile, filepath.Join(tempDir, "file.data")}, stored)
+		h.Put(ctx, core.ScannerResult{Path: markerFile}, asCandidates(markerFile, filepath.Join(tempDir, "file.data")), stored)
 	}()
 
 	// Verify the result
@@ -147,4 +147,48 @@ func Test_handler_Put_Upload_Failed(t *testing.T) {
 		assert.Contains(t, result.Error.Error(), "failed to upload file")
 		assert.Contains(t, result.MarkerPath, "file.mf")
 	}
+}
+
+// asCandidates returns the upload candidates for files uploaded as found.
+func asCandidates(paths ...string) []core.UploadCandidate {
+	candidates := make([]core.UploadCandidate, 0, len(paths))
+	for _, p := range paths {
+		candidates = append(candidates, core.NewUploadCandidate(p))
+	}
+	return candidates
+}
+
+// TestHandler_Put_ConvertedCandidate checks that a converted candidate is read from Src, stored under the destination
+// computed from Name, and reported with its Origin.
+func TestHandler_Put_ConvertedCandidate(t *testing.T) {
+	rootDir := t.TempDir()
+	stagingDir := t.TempDir()
+
+	staged := filepath.Join(stagingDir, "cheetah-123.zstd")
+	require.NoError(t, os.WriteFile(staged, []byte("zstd"), 0o600))
+	origin := filepath.Join(rootDir, "sub", "2026-12-17T00_00_00Z.rcd.gz")
+	name := filepath.Join(rootDir, "sub", "2026-12-17T00_00_00Z.rcd.zstd")
+
+	var gotSrc, gotDest string
+	h := &handler{
+		id:          "test-handler",
+		storageType: "local",
+		rootDir:     rootDir,
+		pathPrefix:  "uploads",
+		syncFile: func(ctx context.Context, src string, dest string) (*core.UploadInfo, error) {
+			gotSrc, gotDest = src, dest
+			return &core.UploadInfo{Src: src, Dest: dest}, nil
+		},
+	}
+
+	stored := make(chan core.StorageResult, 1)
+	h.Put(context.Background(), core.ScannerResult{Path: origin},
+		[]core.UploadCandidate{{Src: staged, Name: name, Origin: origin}}, stored)
+	result := <-stored
+
+	require.NoError(t, result.Error)
+	require.Len(t, result.UploadResults, 1)
+	assert.Equal(t, staged, gotSrc)
+	assert.Equal(t, filepath.Join("uploads", "sub", "2026-12-17T00_00_00Z.rcd.zstd"), gotDest)
+	assert.Equal(t, origin, result.UploadResults[0].Origin)
 }

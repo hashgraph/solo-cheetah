@@ -42,13 +42,14 @@ func (h *handler) Close() error {
 	return nil
 }
 
-// Put uploads a file to the storage and sends the result to the provided channel.
+// Put uploads a marker's candidate files to the storage and sends the result to the provided channel.
 //
 // Parameters:
 //   - ctx: The context for managing request deadlines and cancellations.
-//   - marker: The file to be uploaded.
+//   - marker: The marker file the candidates were matched for.
+//   - candidates: The files to upload; each destination is computed from the candidate's Name.
 //   - stored: A channel to send the result of the storage operation.
-func (h *handler) Put(ctx context.Context, marker core.ScannerResult, candidates []string, stored chan<- core.StorageResult) {
+func (h *handler) Put(ctx context.Context, marker core.ScannerResult, candidates []core.UploadCandidate, stored chan<- core.StorageResult) {
 	log := logx.As().With().
 		Str("marker", marker.Path).
 		Str("trace_id", marker.TraceId).
@@ -96,7 +97,7 @@ func (h *handler) Put(ctx context.Context, marker core.ScannerResult, candidates
 // Returns:
 //   - A slice of UploadInfo containing details of the uploaded files.
 //   - An error if any file fails to upload.
-func (h *handler) runParallel(ctx context.Context, candidates []string) ([]*core.UploadInfo, error) {
+func (h *handler) runParallel(ctx context.Context, candidates []core.UploadCandidate) ([]*core.UploadInfo, error) {
 	if h.preSync != nil {
 		if err := h.preSync(ctx); err != nil {
 			return nil, fmt.Errorf("pre-sync validation failed: %w", err)
@@ -109,22 +110,27 @@ func (h *handler) runParallel(ctx context.Context, candidates []string) ([]*core
 	errChan := make(chan error, len(candidates))
 
 	for _, candidate := range candidates {
-		bucketDest := core.ComputeDestinationBucketPath(h.rootDir, candidate, h.pathPrefix)
+		// The destination comes from the candidate's Name, not Src: a converted file is read from the staging
+		// directory but is stored under its path relative to the scanner directory.
+		bucketDest := core.ComputeDestinationBucketPath(h.rootDir, candidate.Name, h.pathPrefix)
 
 		wg.Add(1)
-		go func(src string, dst string) {
+		go func(c core.UploadCandidate, dst string) {
 			defer wg.Done()
 
 			// Check file existence in parallel (inside goroutine)
-			if _, exists := fsx.PathExists(src); !exists {
-				errChan <- fmt.Errorf("candidate file is missing, failed to upload file %s in %s", src, h.Type())
+			if _, exists := fsx.PathExists(c.Src); !exists {
+				errChan <- fmt.Errorf("candidate file is missing, failed to upload file %s in %s", c.Src, h.Type())
 				return
 			}
 
-			result, err := h.syncFile(ctx, src, dst)
+			result, err := h.syncFile(ctx, c.Src, dst)
 			if err != nil {
-				errChan <- fmt.Errorf("failed to upload file %s in %s: %w", src, h.Type(), err)
+				errChan <- fmt.Errorf("failed to upload file %s in %s: %w", c.Src, h.Type(), err)
 				return
+			}
+			if result != nil {
+				result.Origin = c.Origin
 			}
 
 			mu.Lock()

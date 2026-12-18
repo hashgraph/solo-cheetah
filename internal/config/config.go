@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -71,6 +72,35 @@ type ProcessorConfig struct {
 	MarkerCheckConfig *MarkerCheckConfig
 	// FileMatcherConfigs is a list of file matcher config to apply to find files to be processed for a marker file
 	FileMatcherConfigs []FileMatcherConfig
+	// Conversion holds the settings for converting files before upload. It is used only when a storage target
+	// enables a conversion (e.g. gzipToZstd).
+	Conversion *ConversionConfig
+}
+
+// Default conversion settings.
+const (
+	// DefaultZstdLevel is the zstd encoder level used when conversion.zstdLevel is not set.
+	DefaultZstdLevel = "default"
+	// defaultStagingDirName is the directory, under the OS temp directory, used when conversion.stagingDir is not set.
+	defaultStagingDirName = "cheetah-staging"
+)
+
+// DefaultStagingDir returns the staging directory used when conversion.stagingDir is not set: "cheetah-staging"
+// under the OS temp directory ($TMPDIR, or /tmp).
+func DefaultStagingDir() string {
+	return filepath.Join(os.TempDir(), defaultStagingDirName)
+}
+
+// ConversionConfig holds the settings for converting files before they are uploaded.
+//
+// Conversion is enabled per storage target (e.g. storage.blob.gzipToZstd); these settings apply to every target in
+// the pipeline that enables it. Each file is converted once per marker, however many targets use the result.
+type ConversionConfig struct {
+	// StagingDir is the directory converted files are written to before upload. It must be outside the scanner
+	// directory. Default: "cheetah-staging" under the OS temp directory ($TMPDIR, or /tmp).
+	StagingDir string
+	// ZstdLevel is the zstd encoder level: "fastest", "default", "better" or "best". Default: "default".
+	ZstdLevel string
 }
 
 type MarkerCheckConfig struct {
@@ -100,6 +130,17 @@ type StorageConfig struct {
 	LocalDir *LocalDirConfig
 }
 
+// GzipToZstdEnabled reports whether any enabled storage target converts gzip files to zstd before upload.
+func (s *StorageConfig) GzipToZstdEnabled() bool {
+	if s == nil {
+		return false
+	}
+	return (s.S3 != nil && s.S3.Enabled && s.S3.GzipToZstd) ||
+		(s.GCS != nil && s.GCS.Enabled && s.GCS.GzipToZstd) ||
+		(s.Blob != nil && s.Blob.Enabled && s.Blob.GzipToZstd) ||
+		(s.LocalDir != nil && s.LocalDir.Enabled && s.LocalDir.GzipToZstd)
+}
+
 // BlobConfig holds the configuration for gocloud.dev/blob storage.
 // The URL scheme determines the cloud provider:
 //   - "s3://bucket?region=us-east-1" for AWS S3
@@ -115,6 +156,9 @@ type BlobConfig struct {
 	URL string
 	// Prefix is the prefix for objects in the bucket.
 	Prefix string
+	// GzipToZstd converts every matched ".gz" file to zstd before uploading it to this target, which receives
+	// "<name>.zstd" instead of "<name>.gz". Disabled by default.
+	GzipToZstd bool
 }
 
 // BucketConfig holds the configuration for an S3 or GCS bucket.
@@ -135,6 +179,9 @@ type BucketConfig struct {
 	SecretKey string
 	// UseSSL enables SSL for the bucket connection.
 	UseSSL bool
+	// GzipToZstd converts every matched ".gz" file to zstd before uploading it to this target, which receives
+	// "<name>.zstd" instead of "<name>.gz". Disabled by default.
+	GzipToZstd bool
 }
 
 // LocalDirConfig holds the configuration for a local directory.
@@ -145,6 +192,9 @@ type LocalDirConfig struct {
 	Path string
 	// Mode is the file mode for the directory.
 	Mode os.FileMode
+	// GzipToZstd converts every matched ".gz" file to zstd before copying it to this directory, which receives
+	// "<name>.zstd" instead of "<name>.gz". Disabled by default.
+	GzipToZstd bool
 }
 
 type FileMatcherConfig struct {
@@ -283,6 +333,11 @@ func Validate(cfg *Config) error {
 			if pipeline.Processor.Retry != nil && pipeline.Processor.Retry.Limit < 0 {
 				return fmt.Errorf("pipeline[%d].processor.retry.limit: must be non-negative, got %d", i, pipeline.Processor.Retry.Limit)
 			}
+
+			// Validate conversion config
+			if err := ValidateConversionConfig(pipeline); err != nil {
+				return fmt.Errorf("pipeline[%d].processor.%w", i, err)
+			}
 		}
 	}
 
@@ -332,6 +387,16 @@ func initializeNestedStructs(cfg *Config) {
 				MaxAttempts:   3,
 				CheckInterval: "100ms",
 			}
+		}
+
+		if pipeline.Processor.Conversion == nil {
+			pipeline.Processor.Conversion = &ConversionConfig{}
+		}
+		if pipeline.Processor.Conversion.StagingDir == "" {
+			pipeline.Processor.Conversion.StagingDir = DefaultStagingDir()
+		}
+		if pipeline.Processor.Conversion.ZstdLevel == "" {
+			pipeline.Processor.Conversion.ZstdLevel = DefaultZstdLevel
 		}
 
 		if pipeline.Processor.Storage == nil {
