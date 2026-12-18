@@ -1,11 +1,14 @@
 package logx
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestInitialize_FileLogging(t *testing.T) {
@@ -32,6 +35,44 @@ func TestInitialize_FileLogging(t *testing.T) {
 	logFilePath := filepath.Join(tempDir, logFile)
 	_, err = os.Stat(logFilePath)
 	assert.NoError(t, err)
+}
+
+// TestInitialize_FileLoggingWritesEventsAsJSON verifies that each line in the log file is the event itself, with its
+// level and fields at the top level, not the event's JSON wrapped as a string in another object's message.
+func TestInitialize_FileLoggingWritesEventsAsJSON(t *testing.T) {
+	tempDir := t.TempDir()
+	require.NoError(t, Initialize(LoggingConfig{
+		Level:       "debug",
+		FileLogging: true,
+		Directory:   tempDir,
+		Filename:    "test.log",
+		MaxSize:     1,
+	}))
+	t.Cleanup(func() { _ = Initialize(LoggingConfig{ConsoleLogging: true}) })
+
+	As().Info().Str("pipeline", "record-streams").Msg("Pipeline started")
+	As().Error().Str("file", "a.rcd.gz").Msg("Upload failed")
+
+	data, err := os.ReadFile(filepath.Join(tempDir, "test.log"))
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	require.Len(t, lines, 2)
+
+	tests := []struct {
+		level, message, key, value string
+	}{
+		{"info", "Pipeline started", "pipeline", "record-streams"},
+		{"error", "Upload failed", "file", "a.rcd.gz"},
+	}
+	for i, tt := range tests {
+		var event map[string]any
+		require.NoError(t, json.Unmarshal([]byte(lines[i]), &event), lines[i])
+		assert.Equal(t, tt.level, event["level"])
+		assert.Equal(t, tt.message, event["message"])
+		assert.Equal(t, tt.value, event[tt.key])
+		assert.Equal(t, float64(os.Getpid()), event["pid"])
+		assert.NotEmpty(t, event["time"])
+	}
 }
 
 func TestInitialize_InvalidLogLevel(t *testing.T) {

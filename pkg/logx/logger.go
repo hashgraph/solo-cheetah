@@ -76,8 +76,10 @@ func initializeLogger(cfg *LoggingConfig) error {
 			return err
 		}
 
-		fileWriter := zerolog.New(logFile).With().Timestamp().Logger()
-		writers = append(writers, console, fileWriter)
+		// Write the rotating file directly. Wrapping it in a zerolog.Logger would make that logger re-log each
+		// already-encoded event as the message of a new one, so every line would nest the event in a JSON string.
+		// The logger built below adds the time and pid fields to each event.
+		writers = append(writers, console, logFile)
 	} else {
 		writers = append(writers, console)
 	}
