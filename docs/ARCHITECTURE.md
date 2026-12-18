@@ -243,7 +243,10 @@ Invariants and decisions:
   while consumers migrate.
 - **A staging directory, not the scanner directory.** The node's stream directory is never written to, and a staged
   file can't be picked up by a file matcher. Validation rejects a `stagingDir` inside `scanner.directory`.
-  Each processor owns its subdirectory, so it can safely delete stale `cheetah-*.zstd` files when it starts.
+  Each processor owns its subdirectory, so it can safely delete stale `cheetah-*.zstd` files when it starts. The
+  subdirectory is the sanitized processor id plus 8 hex characters of the raw id's SHA-256 (`stagingSubdir`), so
+  pipelines whose names sanitize alike (`a:b`, `a@b`) don't share one. Two pipelines with the same name still would;
+  pipeline names are not validated yet (#164).
 - **Rejected: re-compressing while uploading** (gunzip → zstd → `io.Pipe` → upload). The AWS SDK buffers a
   non-seekable body in 5 MB part buffers, undoing the memory fix that uploads an `*os.File` directly (commit
   `3554a59`, [MEMORY_PROFILING.md](./MEMORY_PROFILING.md)). It would also break the blob backend's
@@ -251,8 +254,16 @@ Invariants and decisions:
 - **Deterministic output.** The encoder runs single-threaded (`zstd.WithEncoderConcurrency(1)`), so the same input
   and level produce the same bytes. A retried marker then matches the object already in the bucket, and the blob
   backend skips the upload. The single-threaded encoder also keeps memory bounded to one encoder per processor.
+  The bytes are only reproducible within one version of `github.com/klauspost/compress`, which doesn't promise
+  identical output across releases. After an upgrade, a marker still being retried is re-uploaded instead of skipped,
+  overwriting the object with the same decompressed content. Markers uploaded earlier are unaffected: their originals
+  are already removed.
 - **Integrity.** The gzip trailer's CRC-32 and size are checked while decompressing. A corrupt source fails the whole
   marker, for every target, instead of uploading a truncated `.zstd`. The zstd frame carries its own checksum.
+- **Poison files are surfaced, not skipped.** A corrupt source fails on every retry. The processor logs it at `ERROR`
+  with a stable message (`processor.ConversionFailedMessage`) and the failing file as its own `file` field, so it can
+  be alerted on ([CONFIGURATION.md](./CONFIGURATION.md#alerting-on-conversion-failures)). Skipping the file was
+  rejected: every file must reach every target.
 - **Cancellation.** The source is read through a context-aware reader, so a conversion stops on shutdown or hot
   reload, and the partial staged file is removed.
 

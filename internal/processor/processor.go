@@ -2,6 +2,9 @@ package processor
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"math/rand"
 	"os"
@@ -270,6 +273,7 @@ func (p *processor) upload(ctx context.Context, markers <-chan core.ScannerResul
 					converted, staged, err = p.converter.convertCandidates(ctx, candidates)
 					if err != nil {
 						pr.Error = fmt.Errorf("failed to convert files for marker %s: %w", marker.Path, err)
+						p.logConversionFailure(marker, err)
 					}
 				}
 
@@ -401,6 +405,41 @@ func (p *processor) remove(ctx context.Context, stored <-chan core.ProcessorResu
 		}
 	}()
 	return sch
+}
+
+// ConversionFailedMessage is the log message for a file that could not be converted before upload. It is logged at
+// ERROR and is stable, so operators can alert on it (docs/CONFIGURATION.md, "Gzip to Zstd Conversion").
+const ConversionFailedMessage = "Failed to convert file before upload; marker will be retried"
+
+// logConversionFailure logs a failed conversion at ERROR with ConversionFailedMessage.
+//
+// Set an alert on this message. A corrupt or truncated source (a "poison file") fails the same way on every retry:
+// the marker is never uploaded to any target, including targets that don't convert, its files are never removed,
+// and, with stopOnError, the first scan that hits it stops every pipeline (cmd/cheetah/commands/upload.go). That is by design (no file is skipped), so only a person
+// can clear it, by repairing or removing the file. The pipeline also logs the error as "Error occurred in pipeline";
+// this entry is separate so an alert can match conversion failures alone, with the failing file as its own field.
+//
+// A cancelled context (shutdown or hot reload) is not a conversion failure and is logged at DEBUG.
+func (p *processor) logConversionFailure(marker core.ScannerResult, err error) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		logx.As().Debug().
+			Str("processor", p.Info()).
+			Str("marker", marker.Path).
+			Err(err).
+			Msg("Conversion stopped by context cancellation")
+		return
+	}
+
+	event := logx.As().Error().
+		Str("processor", p.Info()).
+		Str("marker", marker.Path).
+		Str("trace_id", marker.TraceId).
+		Err(err)
+	var convErr *conversionError
+	if errors.As(err, &convErr) {
+		event = event.Str("file", convErr.Src)
+	}
+	event.Msg(ConversionFailedMessage)
 }
 
 // uploadToTargets uploads a marker's files to every target in parallel, waits for all of them, and records each
@@ -604,10 +643,21 @@ func needsGzipToZstd(targets []Target) bool {
 	return false
 }
 
-// stagingSubdir returns the processor's own directory name under the staging directory. Each processor gets its own,
-// so removing stale staged files at start never touches another processor's in-flight files. Characters outside
-// [A-Za-z0-9._-] become '_', so a pipeline name can't escape the staging directory.
+// stagingSubdir returns the processor's own directory name under the staging directory: the sanitized id, a '-', and
+// the first 8 hex characters of the SHA-256 of the raw id. Each processor gets its own, so removing stale staged files
+// at start never touches another processor's in-flight files.
+//
+// Characters outside [A-Za-z0-9._-] become '_', so a pipeline name can't escape the staging directory. Sanitizing alone
+// would map distinct ids to one name ("processor-0-a:b" and "processor-0-a@b" both become "processor-0-a_b"); the hash
+// of the raw id keeps them apart. Two pipelines with the same name still share a directory (#164 validates names).
 func stagingSubdir(id string) string {
+	sum := sha256.Sum256([]byte(id))
+	return sanitizeDirName(id) + "-" + hex.EncodeToString(sum[:4])
+}
+
+// sanitizeDirName replaces characters outside [A-Za-z0-9._-] with '_', and returns "processor" for a name that would
+// be empty or only dots.
+func sanitizeDirName(id string) string {
 	name := strings.Map(func(r rune) rune {
 		switch {
 		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':

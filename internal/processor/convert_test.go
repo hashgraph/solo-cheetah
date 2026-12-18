@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +22,7 @@ import (
 	"golang.hedera.com/solo-cheetah/internal/core"
 	"golang.hedera.com/solo-cheetah/internal/matcher"
 	"golang.hedera.com/solo-cheetah/internal/storage"
+	"golang.hedera.com/solo-cheetah/pkg/logx"
 )
 
 // streamContent is sample data, repetitive enough to compress and longer than one encoder block.
@@ -210,7 +214,7 @@ func TestConverter_ConvertCandidates(t *testing.T) {
 	})
 }
 
-func TestStagingSubdir(t *testing.T) {
+func TestSanitizeDirName(t *testing.T) {
 	tests := map[string]string{
 		"processor-0-record-streams": "processor-0-record-streams",
 		"processor-1-a/b":            "processor-1-a_b",
@@ -220,7 +224,26 @@ func TestStagingSubdir(t *testing.T) {
 		"proc ess":                   "proc_ess",
 	}
 	for id, want := range tests {
-		assert.Equal(t, want, stagingSubdir(id), id)
+		assert.Equal(t, want, sanitizeDirName(id), id)
+	}
+}
+
+func TestStagingSubdir(t *testing.T) {
+	// The sanitized id, then the first 8 hex characters of the raw id's SHA-256.
+	assert.Equal(t, "processor-0-record-streams-ce84c048", stagingSubdir("processor-0-record-streams"))
+
+	// Ids that sanitize to the same name get different directories.
+	a, b := stagingSubdir("processor-0-a:b"), stagingSubdir("processor-0-a@b")
+	assert.NotEqual(t, a, b)
+	assert.True(t, strings.HasPrefix(a, "processor-0-a_b-"), a)
+	assert.True(t, strings.HasPrefix(b, "processor-0-a_b-"), b)
+
+	// The result is always a single, safe path element.
+	for _, id := range []string{"../../etc", "..", "", "a/b"} {
+		dir := stagingSubdir(id)
+		assert.Equal(t, dir, filepath.Base(dir), id)
+		assert.NotEqual(t, "..", dir, id)
+		assert.NotEqual(t, ".", dir, id)
 	}
 }
 
@@ -319,7 +342,7 @@ func TestProcess_Upload_GzipToZstd(t *testing.T) {
 		}
 	}
 	assert.Equal(t, strings.TrimSuffix(gz, ".gz")+".zstd", zst.Name)
-	assert.Equal(t, filepath.Join(stagingDir, "processor-0-test"), filepath.Dir(zst.Src))
+	assert.Equal(t, filepath.Join(stagingDir, stagingSubdir("processor-0-test")), filepath.Dir(zst.Src))
 
 	assert.NoFileExists(t, zst.Src, "staged files are removed once uploads finish")
 	assert.Equal(t, []string{gz, marker}, p.(*processor).prepareRemovalCandidates(results[0]),
@@ -363,7 +386,7 @@ func TestNewProcessor_Conversion(t *testing.T) {
 		p, err := NewProcessor("p", []Target{{Storage: &mockStorage{}, GzipToZstd: true}}, pc)
 		require.NoError(t, err)
 		defer func() { _ = p.Close() }()
-		assert.Equal(t, filepath.Join(config.DefaultStagingDir(), "p"), p.(*processor).converter.dir)
+		assert.Equal(t, filepath.Join(config.DefaultStagingDir(), stagingSubdir("p")), p.(*processor).converter.dir)
 	})
 
 	t.Run("invalid level", func(t *testing.T) {
@@ -411,4 +434,92 @@ func TestIntegration_GzipToZstd_LocalDir(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(destDir, "2026-12-17T00_00_00Z.rcd.gz"))
 	assert.NoFileExists(t, gz, "the original is removed after a successful upload")
 	assert.NoFileExists(t, marker)
+}
+
+// captureLogs points the logger at a file for the rest of the test, and returns a func that reads the logged events.
+// It reconfigures the global logger, so tests that use it must not run in parallel.
+func captureLogs(t *testing.T) func() []map[string]any {
+	t.Helper()
+	dir := t.TempDir()
+	require.NoError(t, logx.Initialize(logx.LoggingConfig{
+		Level: "debug", FileLogging: true, Directory: dir, Filename: "test.log", MaxSize: 1,
+	}))
+	t.Cleanup(func() { _ = logx.Initialize(logx.LoggingConfig{ConsoleLogging: true}) })
+	return func() []map[string]any {
+		data, err := os.ReadFile(filepath.Join(dir, "test.log"))
+		require.NoError(t, err)
+
+		var events []map[string]any
+		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+			if line == "" {
+				continue
+			}
+			var event map[string]any
+			require.NoError(t, json.Unmarshal([]byte(line), &event))
+			// The file writer may wrap the event's JSON in an outer object's "message"; unwrap it if so.
+			if msg, ok := event["message"].(string); ok && strings.HasPrefix(msg, "{") {
+				var inner map[string]any
+				if json.Unmarshal([]byte(msg), &inner) == nil {
+					event = inner
+				}
+			}
+			events = append(events, event)
+		}
+		return events
+	}
+}
+
+// findEvent returns the first logged event with the given message, or nil.
+func findEvent(events []map[string]any, message string) map[string]any {
+	for _, e := range events {
+		if e["message"] == message {
+			return e
+		}
+	}
+	return nil
+}
+
+func TestProcessor_LogConversionFailure(t *testing.T) {
+	p := &processor{id: "processor-0-test"}
+	marker := core.ScannerResult{Path: "/streams/x.rcd_sig", TraceId: "trace-1"}
+
+	t.Run("a failed file is logged at error with its path", func(t *testing.T) {
+		logs := captureLogs(t)
+		err := fmt.Errorf("failed to convert files for marker: %w",
+			&conversionError{Src: "/streams/x.rcd.gz", Err: errors.New("gzip: invalid header")})
+
+		p.logConversionFailure(marker, err)
+
+		event := findEvent(logs(), ConversionFailedMessage)
+		require.NotNil(t, event)
+		assert.Equal(t, "error", event["level"])
+		assert.Equal(t, "/streams/x.rcd.gz", event["file"])
+		assert.Equal(t, "/streams/x.rcd_sig", event["marker"])
+		assert.Equal(t, "trace-1", event["trace_id"])
+	})
+
+	t.Run("a cancelled context is not an error", func(t *testing.T) {
+		logs := captureLogs(t)
+
+		p.logConversionFailure(marker, &conversionError{Src: "/streams/x.rcd.gz", Err: context.Canceled})
+
+		events := logs()
+		assert.Nil(t, findEvent(events, ConversionFailedMessage))
+		event := findEvent(events, "Conversion stopped by context cancellation")
+		require.NotNil(t, event)
+		assert.Equal(t, "debug", event["level"])
+	})
+}
+
+func TestConverter_ConvertCandidates_ReportsFailingFile(t *testing.T) {
+	c, _ := newTestConverter(t, "default")
+	bad := filepath.Join(t.TempDir(), "bad.rcd.gz")
+	require.NoError(t, os.WriteFile(bad, []byte("not gzip"), 0o600))
+
+	_, _, err := c.convertCandidates(context.Background(), []string{bad})
+
+	var convErr *conversionError
+	require.ErrorAs(t, err, &convErr)
+	assert.Equal(t, bad, convErr.Src)
+	assert.ErrorContains(t, err, "read gzip header")
 }

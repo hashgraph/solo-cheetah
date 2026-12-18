@@ -227,7 +227,7 @@ processor:
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `storage.<target>.gzipToZstd` | bool | `false` | On `s3`, `gcs`, `blob` or `localDir`. The target receives each matched `.gz` file as `<name>.zstd`, e.g. `2026-12-17T00_00_00Z.rcd.gz` is stored as `2026-12-17T00_00_00Z.rcd.zstd`. |
-| `conversion.stagingDir` | string | `$TMPDIR/cheetah-staging` | Where converted files are written before upload. Must be **outside** `scanner.directory`. Each processor uses its own subdirectory, `<stagingDir>/processor-<n>-<pipeline>`. |
+| `conversion.stagingDir` | string | `$TMPDIR/cheetah-staging` | Where converted files are written before upload. Must be **outside** `scanner.directory`. Each processor uses its own subdirectory, `<stagingDir>/processor-<n>-<pipeline>-<hash>`: the name with characters outside `[A-Za-z0-9._-]` replaced by `_`, plus 8 hex characters of its SHA-256. |
 | `conversion.zstdLevel` | string | `default` | zstd encoder level: `fastest`, `default`, `better` or `best` (case-insensitive). |
 
 How it works:
@@ -238,11 +238,40 @@ How it works:
 - The source `.gz` file is never modified. After every target has uploaded successfully, it is removed along with the
   marker, as without conversion. The staged `.zstd` copies are deleted once the uploads finish, whether they succeeded
   or not.
-- A corrupt or truncated gzip file (bad header, CRC-32 or size) fails the marker for **every** target. Nothing is
-  uploaded, and the marker is retried on the next scan.
+- A corrupt or truncated gzip file (bad header, CRC-32 or size) fails the marker for **every** target, including
+  targets that don't convert. Nothing is uploaded, and the marker is retried on the next scan. This is by design: no
+  file is skipped. See [Alerting on Conversion Failures](#alerting-on-conversion-failures).
 - Size the staging directory for `maxProcessors` × the largest marker's converted files. Staged files left by a crash
   are removed when the processor next starts.
 - The conversion keys are validated only when an enabled target sets `gzipToZstd`.
+- Converted bytes are reproducible only within one version of the compression library
+  (`github.com/klauspost/compress`). After it is upgraded, a marker still being retried is re-uploaded rather than
+  skipped by the blob backend's MD5 check. The object is overwritten with the same decompressed content.
+
+#### Alerting on Conversion Failures
+
+**Set an alert on this log message.** A file that can't be converted fails the same way on every retry (a "poison
+file"), so it blocks its marker until someone repairs or removes it. Each failure is logged at `ERROR`:
+
+```text
+Failed to convert file before upload; marker will be retried
+```
+
+with the fields `processor`, `marker`, `trace_id`, `file` (the `.gz` that failed) and `error`. Alert on that exact
+message rather than on every `ERROR`. The pipeline also logs the same error as `Error occurred in pipeline`, which
+matches every kind of failure.
+
+While the file is there:
+
+- The marker and its files stay in the scanner directory and are retried on every scan. No target receives them.
+- With `stopOnError: true`, the first scan that hits the file stops **every** pipeline, not only this one (logged as
+  `Stopping all pipelines because of error`), the same as any other pipeline error. With `stopOnError: false`, the
+  pipeline keeps running and the other markers are uploaded.
+- Clear it by repairing or replacing the `.gz` file, or by removing the marker and its files once they are safely
+  stored elsewhere.
+
+A conversion stopped by shutdown or hot reload is not a failure: it is logged at `DEBUG` as
+`Conversion stopped by context cancellation`.
 
 ### Storage Configuration
 Define where files are uploaded.
@@ -538,6 +567,11 @@ yamllint config.yaml
 - Check scanner directory permissions
 - Ensure interval is appropriate
 - Review file matcher configuration
+
+### Gzip to Zstd Conversion Failures
+- Search the logs for `Failed to convert file before upload`; the `file` field names the `.gz` file
+- Check that the file is valid gzip: `gzip -t <file>`
+- See [Alerting on Conversion Failures](#alerting-on-conversion-failures)
 
 ### Storage Upload Failures
 - Verify credentials are correct

@@ -36,6 +36,11 @@ const (
 // one, and the processor's upload loop converts one file at a time. The encoder runs single-threaded, which keeps its
 // memory bounded and its output deterministic for a given input and level; the blob backend relies on that to skip
 // re-uploading an object whose MD5 already matches.
+//
+// The output is deterministic only for one version of github.com/klauspost/compress: the library does not promise
+// identical bytes across releases, so a version bump can change a converted file's bytes and its MD5. A marker that is
+// retried across a bump is then re-uploaded instead of skipped, overwriting the object with the same decompressed
+// content. Markers uploaded before the bump are not affected: their originals are already removed.
 type converter struct {
 	dir     string
 	level   zstd.EncoderLevel
@@ -73,8 +78,15 @@ func newConverter(dir string, level string) (*converter, error) {
 	return &converter{dir: dir, level: encoderLevel, encoder: encoder}, nil
 }
 
-// Close releases the encoder. The converter must not be used afterward.
+// Close closes the gzip reader and releases the encoder. The converter must not be used afterward.
+//
+// The gzip reader's Close only returns the last stream's read error (it doesn't close the file, which gzipToZstd
+// closes itself), and gzipToZstd has already returned that error for the file it belongs to, so it is ignored here
+// rather than reported again as a failure to close.
 func (c *converter) Close() error {
+	if c.gz != nil {
+		_ = c.gz.Close()
+	}
 	if c.encoder != nil {
 		return c.encoder.Close()
 	}
@@ -101,7 +113,7 @@ func (c *converter) convertCandidates(ctx context.Context, paths []string) ([]co
 		dst, err := c.gzipToZstd(ctx, path)
 		if err != nil {
 			removeStaged(staged)
-			return nil, nil, err
+			return nil, nil, &conversionError{Src: path, Err: err}
 		}
 
 		staged = append(staged, dst)
@@ -167,6 +179,20 @@ func (c *converter) gzipToZstd(ctx context.Context, src string) (_ string, err e
 
 	return stagedPath, nil
 }
+
+// conversionError reports the source file a conversion failed on, so the processor can log it as its own field.
+type conversionError struct {
+	// Src is the file that could not be converted.
+	Src string
+	// Err is the cause.
+	Err error
+}
+
+// Error returns the cause's message, which already names the file.
+func (e *conversionError) Error() string { return e.Err.Error() }
+
+// Unwrap returns the cause.
+func (e *conversionError) Unwrap() error { return e.Err }
 
 // removeStaged deletes staged files, logging (not returning) failures: a leftover file is removed when the
 // processor next starts.
