@@ -4,7 +4,7 @@ output: prefixed
 vars:
   OS: [ linux, darwin ]
   ARCH: [ amd64, arm64 ]
-  GO_VERSION: 1.24.3
+  GO_VERSION: 1.25.0
   LDFLAGS: "-w -s"
   TempDir: "/tmp/solo-cheetah"
   TempDataDir: "/tmp/solo-cheetah/data/hgcapp"

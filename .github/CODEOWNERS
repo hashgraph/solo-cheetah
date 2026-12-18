@@ -21,6 +21,11 @@
 # Semantic Release Configuration
 # .releaserc                                      @hashgraph/release-engineering-managers
 
+# Agent guidance (Claude Code settings, rules and skills; AGENT.md is a symlink to CLAUDE.md)
+/CLAUDE.md                                       @hashgraph/release-engineering-managers
+/AGENT.md                                        @hashgraph/release-engineering-managers
+/.claude/                                        @hashgraph/release-engineering-managers
+
 # Self-protection for root CODEOWNERS files (this file should not exist and should definitely require approval)
 /CODEOWNERS                                      @hashgraph/release-engineering-managers
 

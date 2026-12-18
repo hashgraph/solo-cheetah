@@ -475,3 +475,8 @@ test/data/stats
 test/stats
 internal/version/COMMIT
 internal/version/VERSION
+
+# Claude Code: per-user settings and instructions
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
+CLAUDE.local.md
