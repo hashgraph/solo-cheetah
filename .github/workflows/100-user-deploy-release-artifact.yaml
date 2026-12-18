@@ -1,4 +1,4 @@
-name: "Deploy Release Artifact"
+name: "100: [USER] Deploy Release"
 on:
   workflow_dispatch:
     inputs:
