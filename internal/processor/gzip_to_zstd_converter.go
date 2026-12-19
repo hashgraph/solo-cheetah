@@ -70,7 +70,9 @@ func newGzipToZstdConverter(dir string, cfg *config.ConversionConfig) (Converter
 func (c *gzipToZstdConverter) ID() string { return config.ConverterGzipToZstd }
 
 // Matches reports whether path ends in ".gz".
-func (c *gzipToZstdConverter) Matches(path string) bool { return strings.HasSuffix(path, gzipExtension) }
+func (c *gzipToZstdConverter) Matches(path string) bool {
+	return strings.HasSuffix(path, gzipExtension)
+}
 
 // Convert re-compresses the gzip file at path as zstd into the staging directory. The candidate reads the staged
 // file and is stored under path with ".gz" replaced by ".zstd".

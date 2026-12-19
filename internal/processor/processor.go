@@ -40,9 +40,9 @@ type processor struct {
 	id                 string
 	targets            []Target
 	fileMatcherConfigs []config.FileMatcherConfig
-	flushDelay         time.Duration     // delay before uploading files to allow flushing data files
-	backoffDelay       time.Duration     // delay before processing the next marker file after an error
-	markerCheckConfig  markerCheckConfig // configuration for marker file checks
+	flushDelay         time.Duration        // delay before uploading files to allow flushing data files
+	backoffDelay       time.Duration        // delay before processing the next marker file after an error
+	markerCheckConfig  markerCheckConfig    // configuration for marker file checks
 	converters         map[string]Converter // by ID; one per converter any target lists, shared by those targets
 }
 
