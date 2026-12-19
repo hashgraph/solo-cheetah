@@ -221,7 +221,12 @@ func Initialize(path string) (*Config, error) {
 }
 
 // Validate checks the configuration for any invalid values and returns an error if any issues are found.
+// Pipeline names are checked first (ValidatePipelineNames), for every pipeline, enabled or not.
 func Validate(cfg *Config) error {
+	if err := ValidatePipelineNames(cfg.Pipelines); err != nil {
+		return err
+	}
+
 	for i, pipeline := range cfg.Pipelines {
 		if pipeline.Scanner != nil {
 			// validate scanner pattern is a valid file extension
