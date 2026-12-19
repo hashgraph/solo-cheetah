@@ -36,9 +36,10 @@ pipelines:
           patterns: ["sidecar/{{.markerName}}_##.rcd.gz"]
       retry:
         limit: 5
-      conversion: # used only by targets with gzipToZstd: true
+      conversion: # used only by targets that list converters
         stagingDir: /tmp/solo-cheetah/staging # must be outside scanner.directory
-        zstdLevel: default # fastest | default | better | best
+        gzipToZstd:
+          level: default # fastest | default | better | best
       storage:
         s3: # deprecated - use blob instead
           enabled: true
@@ -62,7 +63,7 @@ pipelines:
           enabled: true
           url: BLOB_URL # use this env variable (e.g. s3://cheetah?region=us-east-1&endpoint=http://localhost:9000&use_path_style=true&disable_https=true)
           prefix: blob/record-streams
-          gzipToZstd: false # true uploads each .rcd.gz as .rcd.zstd, re-compressed with zstd
+          converters: [] # [gzipToZstd] uploads each .rcd.gz as .rcd.zstd, re-compressed with zstd
         localDir: # not needed, it is used for dev/testing
           enabled: true
           path: /tmp/solo-cheetah/data/backup/recordStreams

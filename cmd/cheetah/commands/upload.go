@@ -648,7 +648,7 @@ func (uc *uploadController) prepareProcessors(ctx context.Context, pc config.Pip
 				return nil, fmt.Errorf("failed to initialize LocalDir storage: %w", err)
 			}
 
-			targets = append(targets, processor.Target{Storage: localDir, GzipToZstd: pc.Processor.Storage.LocalDir.GzipToZstd})
+			targets = append(targets, processor.Target{Storage: localDir, Converters: pc.Processor.Storage.LocalDir.Converters})
 		}
 
 		if pc.Processor.Storage.S3.Enabled {
@@ -663,7 +663,7 @@ func (uc *uploadController) prepareProcessors(ctx context.Context, pc config.Pip
 				return nil, fmt.Errorf("failed to initialize S3 storage: %w", err)
 			}
 
-			targets = append(targets, processor.Target{Storage: s3, GzipToZstd: pc.Processor.Storage.S3.GzipToZstd})
+			targets = append(targets, processor.Target{Storage: s3, Converters: pc.Processor.Storage.S3.Converters})
 		}
 
 		if pc.Processor.Storage.GCS.Enabled {
@@ -678,7 +678,7 @@ func (uc *uploadController) prepareProcessors(ctx context.Context, pc config.Pip
 				return nil, fmt.Errorf("failed to initialize GCS storage: %w", err)
 			}
 
-			targets = append(targets, processor.Target{Storage: gcs, GzipToZstd: pc.Processor.Storage.GCS.GzipToZstd})
+			targets = append(targets, processor.Target{Storage: gcs, Converters: pc.Processor.Storage.GCS.Converters})
 		}
 
 		if pc.Processor.Storage.Blob.Enabled {
@@ -693,7 +693,7 @@ func (uc *uploadController) prepareProcessors(ctx context.Context, pc config.Pip
 				return nil, fmt.Errorf("failed to initialize Blob storage: %w", err)
 			}
 
-			targets = append(targets, processor.Target{Storage: b, GzipToZstd: pc.Processor.Storage.Blob.GzipToZstd})
+			targets = append(targets, processor.Target{Storage: b, Converters: pc.Processor.Storage.Blob.Converters})
 		}
 
 		if len(targets) == 0 {
