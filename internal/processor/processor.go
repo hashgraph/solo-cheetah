@@ -2,10 +2,15 @@ package processor
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"math/rand"
 	"os"
+	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,14 +27,22 @@ const DefaultMarkerFileCheckInterval = time.Millisecond * 100
 const DefaultMarkerFileCheckMaxAttempts = 3
 const DefaultMarkerFileCheckMinSize = 0 // default minimum size for marker files to be considered ready
 
+// Target is a storage backend a processor uploads to, with the conversions it wants applied first.
+type Target struct {
+	// Storage is the backend to upload to.
+	Storage core.Storage
+	// GzipToZstd uploads every matched ".gz" file to this target as "<name>.zstd", re-compressed with zstd.
+	GzipToZstd bool
+}
+
 type processor struct {
 	id                 string
-	storages           []core.Storage
+	targets            []Target
 	fileMatcherConfigs []config.FileMatcherConfig
 	flushDelay         time.Duration     // delay before uploading files to allow flushing data files
 	backoffDelay       time.Duration     // delay before processing the next marker file after an error
 	markerCheckConfig  markerCheckConfig // configuration for marker file checks
-
+	converter          *converter        // gzip-to-zstd converter; nil unless a target sets GzipToZstd
 }
 
 // markerCheckConfig holds the configuration for checking marker files before processing them.
@@ -45,11 +58,16 @@ func (p *processor) Info() string {
 	return p.id
 }
 
-// Close releases all resources held by this processor's storage handlers.
+// Close releases all resources held by this processor's storage handlers and its converter.
 func (p *processor) Close() error {
 	var firstErr error
-	for _, s := range p.storages {
-		if err := s.Close(); err != nil && firstErr == nil {
+	for _, t := range p.targets {
+		if err := t.Storage.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	if p.converter != nil {
+		if err := p.converter.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
@@ -220,7 +238,6 @@ func (p *processor) upload(ctx context.Context, markers <-chan core.ScannerResul
 					continue // skip this file if it is not ready
 				}
 
-				stored := make(chan core.StorageResult) // shared channel to receive storage results, closed after all storages are done
 				pr := core.ProcessorResult{
 					Error:   nil,
 					Path:    marker.Path,
@@ -245,32 +262,27 @@ func (p *processor) upload(ctx context.Context, markers <-chan core.ScannerResul
 					Str("candidates", fmt.Sprintf("%v", candidates)).
 					Msg("Processor processing marker file")
 
-				// parallel upload
-				var wg sync.WaitGroup
-				for _, storage := range p.storages {
-					wg.Add(1)
-					go func(s core.Storage) {
-						defer wg.Done()
-						s.Put(ctx, marker, candidates, stored)
-					}(storage)
+				// Convert once per marker, before any upload starts, for the targets that want it.
+				asFound := make([]core.UploadCandidate, 0, len(candidates))
+				for _, c := range candidates {
+					asFound = append(asFound, core.NewUploadCandidate(c))
 				}
-
-				// Wait for all storages to finish storing
-				go func() {
-					wg.Wait()
-					close(stored) // Close the channel after all storages are done
-				}()
-
-				// accumulate response from the storage handlers
-				for resp := range stored {
-					if resp.Error != nil {
-						if pr.Error == nil {
-							pr.Error = fmt.Errorf("%s: %s", resp.Error, resp.MarkerPath) // set the first error
-						}
+				var converted []core.UploadCandidate
+				var staged []string
+				if p.converter != nil {
+					converted, staged, err = p.converter.convertCandidates(ctx, candidates)
+					if err != nil {
+						pr.Error = fmt.Errorf("failed to convert files for marker %s: %w", marker.Path, err)
+						p.logConversionFailure(marker, err)
 					}
-
-					pr.Result[resp.Type] = &resp
 				}
+
+				if pr.Error == nil {
+					p.uploadToTargets(ctx, marker, asFound, converted, &pr)
+				}
+
+				// Every upload has finished (or failed): the staged copies are no longer needed.
+				removeStaged(staged)
 
 				// if there was an error, we apply a random backoff delay before processing the next marker file
 				// this is to avoid overwhelming the storage with requests in case of errors; also we don't want to scan
@@ -395,6 +407,80 @@ func (p *processor) remove(ctx context.Context, stored <-chan core.ProcessorResu
 	return sch
 }
 
+// ConversionFailedMessage is the log message for a file that could not be converted before upload. It is logged at
+// ERROR and is stable, so operators can alert on it (docs/CONFIGURATION.md, "Gzip to Zstd Conversion").
+const ConversionFailedMessage = "Failed to convert file before upload; marker will be retried"
+
+// logConversionFailure logs a failed conversion at ERROR with ConversionFailedMessage.
+//
+// Set an alert on this message. A corrupt or truncated source (a "poison file") fails the same way on every retry:
+// the marker is never uploaded to any target, including targets that don't convert, its files are never removed,
+// and, with stopOnError, the first scan that hits it stops every pipeline (cmd/cheetah/commands/upload.go). That is by design (no file is skipped), so only a person
+// can clear it, by repairing or removing the file. The pipeline also logs the error as "Error occurred in pipeline";
+// this entry is separate so an alert can match conversion failures alone, with the failing file as its own field.
+//
+// A cancelled context (shutdown or hot reload) is not a conversion failure and is logged at DEBUG.
+func (p *processor) logConversionFailure(marker core.ScannerResult, err error) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		logx.As().Debug().
+			Str("processor", p.Info()).
+			Str("marker", marker.Path).
+			Err(err).
+			Msg("Conversion stopped by context cancellation")
+		return
+	}
+
+	event := logx.As().Error().
+		Str("processor", p.Info()).
+		Str("marker", marker.Path).
+		Str("trace_id", marker.TraceId).
+		Err(err)
+	var convErr *conversionError
+	if errors.As(err, &convErr) {
+		event = event.Str("file", convErr.Src)
+	}
+	event.Msg(ConversionFailedMessage)
+}
+
+// uploadToTargets uploads a marker's files to every target in parallel, waits for all of them, and records each
+// target's result in pr, keeping the first error. A target that sets GzipToZstd receives the converted candidates;
+// the others receive the files as found.
+func (p *processor) uploadToTargets(ctx context.Context, marker core.ScannerResult, asFound []core.UploadCandidate,
+	converted []core.UploadCandidate, pr *core.ProcessorResult) {
+	stored := make(chan core.StorageResult) // shared channel to receive storage results, closed after all storages are done
+
+	var wg sync.WaitGroup
+	for _, target := range p.targets {
+		candidates := asFound
+		if target.GzipToZstd {
+			candidates = converted
+		}
+
+		wg.Add(1)
+		go func(s core.Storage, candidates []core.UploadCandidate) {
+			defer wg.Done()
+			s.Put(ctx, marker, candidates, stored)
+		}(target.Storage, candidates)
+	}
+
+	// Wait for all storages to finish storing
+	go func() {
+		wg.Wait()
+		close(stored) // Close the channel after all storages are done
+	}()
+
+	// accumulate response from the storage handlers
+	for resp := range stored {
+		if resp.Error != nil {
+			if pr.Error == nil {
+				pr.Error = fmt.Errorf("%s: %s", resp.Error, resp.MarkerPath) // set the first error
+			}
+		}
+
+		pr.Result[resp.Type] = &resp
+	}
+}
+
 func (p *processor) prepareUploadCandidates(marker string) ([]string, error) {
 	var candidates []string
 	for _, mc := range p.fileMatcherConfigs {
@@ -430,7 +516,13 @@ func (p *processor) prepareRemovalCandidates(resp core.ProcessorResult) []string
 			continue // skip removal if there was an error
 		}
 		for _, info := range storageResult.UploadResults {
-			if info != nil {
+			if info == nil {
+				continue
+			}
+			// A converted file was read from the staging directory; the local file to remove is its origin.
+			if info.Origin != "" {
+				uniqueCandidates[info.Origin] = struct{}{}
+			} else {
 				uniqueCandidates[info.Src] = struct{}{}
 			}
 		}
@@ -455,11 +547,13 @@ func (p *processor) prepareRemovalCandidates(resp core.ProcessorResult) []string
 //   - Backoff delay: Time to wait before processing next marker after an error
 //   - Marker check configuration: How to verify marker files are ready for processing
 //   - File matchers: Rules for finding files related to each marker
+//   - Conversion: When a target sets GzipToZstd, a converter staging files in
+//     <conversion.stagingDir>/<id>, at conversion.zstdLevel
 //
 // Parameters:
-//   - id: Unique identifier for this processor instance (used for logging)
-//   - storages: Slice of storage backends where files will be uploaded
-//   - pc: Processor configuration containing delays, matchers, and marker check settings
+//   - id: Unique identifier for this processor instance (used for logging and the staging subdirectory)
+//   - targets: Storage backends where files will be uploaded, with the conversions each wants
+//   - pc: Processor configuration containing delays, matchers, marker check and conversion settings
 //
 // Returns:
 //   - core.Processor: Initialized processor ready to process marker files
@@ -474,11 +568,11 @@ func (p *processor) prepareRemovalCandidates(resp core.ProcessorResult) []string
 //
 // Example:
 //
-//	processor, err := NewProcessor("processor-1", storageHandlers, processorConfig)
+//	processor, err := NewProcessor("processor-1", []Target{{Storage: blobStorage, GzipToZstd: true}}, processorConfig)
 //	if err != nil {
 //	    return err
 //	}
-func NewProcessor(id string, storages []core.Storage, pc *config.ProcessorConfig) (core.Processor, error) {
+func NewProcessor(id string, targets []Target, pc *config.ProcessorConfig) (core.Processor, error) {
 	flushDelay := DefaultDelayBeforeUpload
 	var err error
 	if pc.FlushDelay != "" {
@@ -513,14 +607,76 @@ func NewProcessor(id string, storages []core.Storage, pc *config.ProcessorConfig
 		mc.maxAttempts = pc.MarkerCheckConfig.MaxAttempts
 	}
 
-	return newProcessor(id, storages, pc.FileMatcherConfigs, flushDelay, backoffDelay, mc)
+	p, err := newProcessor(id, targets, pc.FileMatcherConfigs, flushDelay, backoffDelay, mc)
+	if err != nil {
+		return nil, err
+	}
+
+	if needsGzipToZstd(targets) {
+		stagingDir := config.DefaultStagingDir()
+		level := config.DefaultZstdLevel
+		if pc.Conversion != nil {
+			if pc.Conversion.StagingDir != "" {
+				stagingDir = pc.Conversion.StagingDir
+			}
+			if pc.Conversion.ZstdLevel != "" {
+				level = pc.Conversion.ZstdLevel
+			}
+		}
+
+		p.converter, err = newConverter(filepath.Join(stagingDir, stagingSubdir(id)), level)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create gzip-to-zstd converter: %w", err)
+		}
+	}
+
+	return p, nil
 }
 
-func newProcessor(id string, storages []core.Storage, fileMatchersConfigs []config.FileMatcherConfig,
+// needsGzipToZstd reports whether any target wants gzip files converted to zstd.
+func needsGzipToZstd(targets []Target) bool {
+	for _, t := range targets {
+		if t.GzipToZstd {
+			return true
+		}
+	}
+	return false
+}
+
+// stagingSubdir returns the processor's own directory name under the staging directory: the sanitized id, a '-', and
+// the first 8 hex characters of the SHA-256 of the raw id. Each processor gets its own, so removing stale staged files
+// at start never touches another processor's in-flight files.
+//
+// Characters outside [A-Za-z0-9._-] become '_', so a pipeline name can't escape the staging directory. Sanitizing alone
+// would map distinct ids to one name ("processor-0-a:b" and "processor-0-a@b" both become "processor-0-a_b"); the hash
+// of the raw id keeps them apart. Two pipelines with the same name still share a directory (#164 validates names).
+func stagingSubdir(id string) string {
+	sum := sha256.Sum256([]byte(id))
+	return sanitizeDirName(id) + "-" + hex.EncodeToString(sum[:4])
+}
+
+// sanitizeDirName replaces characters outside [A-Za-z0-9._-] with '_', and returns "processor" for a name that would
+// be empty or only dots.
+func sanitizeDirName(id string) string {
+	name := strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
+			return r
+		default:
+			return '_'
+		}
+	}, id)
+	if name == "" || strings.Trim(name, ".") == "" {
+		return "processor"
+	}
+	return name
+}
+
+func newProcessor(id string, targets []Target, fileMatchersConfigs []config.FileMatcherConfig,
 	flushDelay time.Duration, backoffDelay time.Duration, mc markerCheckConfig) (*processor, error) {
 	return &processor{
 		id:                 id,
-		storages:           storages,
+		targets:            targets,
 		fileMatcherConfigs: fileMatchersConfigs,
 		flushDelay:         flushDelay,
 		backoffDelay:       backoffDelay,
