@@ -92,7 +92,7 @@ func (h *s3TestHandler) upload(t *testing.T, handler core.Storage, marker core.S
 	// Test Put method
 	go func() {
 		defer close(stored)
-		handler.Put(context.Background(), marker, files, stored)
+		handler.Put(context.Background(), marker, asCandidates(files), stored)
 	}()
 
 	return stored
