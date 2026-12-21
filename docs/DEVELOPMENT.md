@@ -726,7 +726,9 @@ solo-cheetah/
 ### Logging
 
 Log through `pkg/logx` (`pkg/logx/logger.go`), a wrapper around `rs/zerolog` with console and file output (file
-rotation by `lumberjack`):
+rotation by `lumberjack`). The console is colored text or JSON lines (`log.consoleFormat`), and is off with
+`log.consoleLogging: false`; the file is always JSON lines. The keys are in
+[CONFIGURATION.md](CONFIGURATION.md#logging).
 
 ```go
 logx.As().Info().
@@ -804,8 +806,9 @@ log:
   fileName: cheetah.log
 ```
 
-The console shows readable text. The log file has one JSON object per line, with `level`, `pid`, `time`, `message` and
-the event's own fields at the top level, so it can be filtered with `jq` or shipped to a log system as is:
+The console shows readable text, or JSON lines with `consoleFormat: json`. The log file has one JSON object per line,
+with `level`, `pid`, `time`, `message` and the event's own fields at the top level, so it can be filtered with `jq` or
+shipped to a log system as is:
 
 ```bash
 jq -c 'select(.level == "error") | {time, message, error}' ./logs/cheetah.log
