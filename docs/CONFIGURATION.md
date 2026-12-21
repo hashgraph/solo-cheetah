@@ -10,6 +10,7 @@
   - [Scanner Configuration](#scanner-configuration)
   - [Processor Configuration](#processor-configuration)
   - [Gzip to Zstd Conversion](#gzip-to-zstd-conversion)
+  - [Hiero Block Streams](#hiero-block-streams)
   - [Storage Configuration](#storage-configuration)
   - [Multiple Pipelines](#multiple-pipelines)
 - [Best Practices](#best-practices)
@@ -296,6 +297,90 @@ While the file is there:
 A conversion stopped by shutdown or hot reload is not a failure: it is logged at `DEBUG` as
 `Conversion stopped by context cancellation`.
 
+### Hiero Block Streams
+
+A consensus node with `blockStream.writerMode: FILE_AND_GRPC` (and `streamMode: BLOCKS`) writes each block to
+`<blockStream.blockFileDir>/block-<shard>.<realm>.<accountNum>/` (by default
+`/opt/hgcapp/blockStreams/block-0.0.3` for account `0.0.3`) as `<block number, zero-padded to 36 digits>.blk.gz`,
+followed by an empty `<same>.mf` marker once the gzip stream is closed. The
+[Hiero mirror node](https://github.com/hiero-ledger/hiero-mirror-node)'s importer can read blocks from an S3 bucket
+(for example as its fallback from the block node), but only as zstd, at these keys (importer v0.169.1):
+
+| Folder | Object key for block 123 | Read |
+|---|---|---|
+| canonical | `<network>/block/0000/0000/0000/0000/123.blk.zstd` | first |
+| per node | `<network>/consensus-node/<nodeId>/0000/0000/0000/0000/123.blk.zstd` | then, each node in turn |
+
+The name is the block number zero-padded to **19** digits, then `.blk.zstd`, with a `/` after every 4 digits: block 0
+is `0000/0000/0000/0000/000.blk.zstd`, block 1234567890123 is `0000/0012/3456/7890/123.blk.zstd`. A target with the
+`hieroBlockStream` key layout stores each converted block there instead of under its path in the scanner directory.
+
+A complete pipeline, uploading node `0.0.3`'s blocks to an S3-compatible store (MinIO, RustFS) for the mirror node:
+
+```yaml
+pipelines:
+  - name: block-streams
+    enabled: true
+    stopOnError: false
+    scanner:
+      directory: /opt/hgcapp/blockStreams/block-0.0.3  # the node's own folder: the sibling buffer/ is never scanned
+      pattern: .mf                                      # the marker the node writes after each completed block
+      interval: 1s
+      batchSize: 100
+    processor:
+      maxProcessors: 4
+      fileMatcherConfigs:
+        - matcherType: basic
+          patterns: [.blk.gz]                           # upload the block only; the marker is removed, not uploaded
+      conversion:
+        stagingDir: /tmp/cheetah-staging                # outside the scanner directory
+        gzipToZstd:
+          level: default
+      storage:
+        blob:
+          enabled: true
+          url: "s3://<bucket>?region=us-east-1&endpoint=http://<host>:<port>&use_path_style=true&disable_https=true"
+          prefix: <network>                             # the mirror node's network folder, e.g. testnet
+          converters: [gzipToZstd]                      # required: the mirror reads only .blk.zstd
+          keyLayout:
+            hieroBlockStream:
+              folder: block                             # or consensusNode, with nodeId
+```
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `storage.<target>.keyLayout` | object | not set | On `blob` and `localDir` (not on the deprecated `s3` and `gcs`). Names the target's objects by a layout instead of by their path under the scanner directory. Exactly one layout must be set; `hieroBlockStream` is the only one. |
+| `storage.<target>.keyLayout.hieroBlockStream.folder` | string | `block` | `block`: `<prefix>/block/…`, the canonical folder the mirror reads first. `consensusNode`: `<prefix>/consensus-node/<nodeId>/…`, the per-node folder it falls back to. |
+| `storage.<target>.keyLayout.hieroBlockStream.nodeId` | integer | not set | The consensus node's numeric **node ID** (not its account ID: account `0.0.3` is usually node `0`). Required, and at least `0`, with `folder: consensusNode`; must not be set with `folder: block`. |
+
+- **The prefix is the network folder.** Set `prefix` to the mirror node's network name, lowercase (`mainnet`,
+  `testnet`, or your network's name). For a network the mirror treats as resettable, the folder may carry a
+  `-yyyyMMddHHmm` UTC suffix (`mynet-202612210000`), and the importer reads the lexicographically largest folder that
+  matches its network: after a re-genesis, point `prefix` at a new suffix.
+- **The target must list `gzipToZstd`.** The layout names converted files, `<digits>.blk.zstd`; a target with the
+  layout but without the converter fails validation, since the mirror never reads `.blk.gz`.
+- **Strict names.** A block number with any padding is accepted, as long as its value fits a signed 64-bit integer
+  (19 digits). Any other file (a `.mf` marker, a `.pnd` or `.open` file, a misconfigured matcher's match) fails the
+  whole marker before anything is uploaded, to any target: nothing is stored at a wrong key, and the files are kept.
+  It is logged at `ERROR` as **`Key layout failed, marker not uploaded`**, with `key_layout` and `file` fields; set an
+  alert on it. Every retry fails the same way until the file is removed or the matcher fixed, and with
+  `stopOnError: true` it stops every pipeline, as a conversion failure does.
+- **Files the node leaves.** `.pnd.gz` and `.pnd.json` (written at freeze) and `.open.gz` (after a catastrophic
+  failure) never get a `.mf` marker, so they are never matched, uploaded or removed.
+- **Cheetah keeps the volume bounded.** The node never deletes its `.blk.gz` or `.mf` files; Cheetah removes both once
+  every enabled target has stored the block. If uploads keep failing, the folder grows: alert on the error above and
+  on disk usage.
+- **Several nodes, one bucket.** Nodes uploading to `folder: block` under the same prefix write the same keys, and the
+  last upload of a block wins. Use `folder: consensusNode`, one `nodeId` per node, to keep each node's copy.
+- **Credentials for an S3-compatible store** come from the AWS SDK chain, for example `AWS_ACCESS_KEY_ID` and
+  `AWS_SECRET_ACCESS_KEY` (see [Blob Storage](#blob-storage-multicloud-via-go-cloud)). `use_path_style=true` is
+  needed by MinIO and RustFS, and `disable_https=true` for a plain-HTTP endpoint. If the store
+  rejects the AWS SDK's default request checksums, set `AWS_REQUEST_CHECKSUM_CALCULATION=when_required`.
+- **Local testing.** `localDir` takes the same `keyLayout`, storing blocks at `<path>/block/…`.
+
+Changing `keyLayout` is picked up by [hot reload](#configuration-hot-reload). Blocks already uploaded stay where they
+are; only blocks uploaded after the reload use the new keys.
+
 ### Storage Configuration
 Define where files are uploaded.
 
@@ -559,7 +644,7 @@ Changes to the configuration file are automatically detected and applied without
 ### What Can Be Reloaded?
 ✅ Pipeline settings (enabled, intervals, batch sizes)  
 ✅ Storage configuration (buckets, paths, credentials)  
-✅ Processor settings (max processors, matchers, `conversion`, each target's `converters`)  
+✅ Processor settings (max processors, matchers, `conversion`, each target's `converters` and `keyLayout`)  
 ✅ Scanner patterns and directories  
 
 ### What Requires Restart?
@@ -595,6 +680,11 @@ yamllint config.yaml
 - Search the logs for `Failed to convert file before upload`; the `file` field names the `.gz` file
 - Check that the file is valid gzip: `gzip -t <file>`
 - See [Alerting on Conversion Failures](#alerting-on-conversion-failures)
+
+### Hiero Block Stream Key Layout Failures
+- Search the logs for `Key layout failed, marker not uploaded`; the `file` field names the file that isn't a block
+- Check the matcher patterns are only `[.blk.gz]` and the target lists `gzipToZstd`
+- See [Hiero Block Streams](#hiero-block-streams)
 
 ### Storage Upload Failures
 - Verify credentials are correct

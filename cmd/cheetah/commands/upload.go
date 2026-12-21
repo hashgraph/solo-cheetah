@@ -648,7 +648,8 @@ func (uc *uploadController) prepareProcessors(ctx context.Context, pc config.Pip
 				return nil, fmt.Errorf("failed to initialize LocalDir storage: %w", err)
 			}
 
-			targets = append(targets, processor.Target{Storage: localDir, Converters: pc.Processor.Storage.LocalDir.Converters})
+			targets = append(targets, processor.Target{Storage: localDir, Converters: pc.Processor.Storage.LocalDir.Converters,
+				KeyLayout: pc.Processor.Storage.LocalDir.KeyLayout})
 		}
 
 		if pc.Processor.Storage.S3.Enabled {
@@ -693,7 +694,8 @@ func (uc *uploadController) prepareProcessors(ctx context.Context, pc config.Pip
 				return nil, fmt.Errorf("failed to initialize Blob storage: %w", err)
 			}
 
-			targets = append(targets, processor.Target{Storage: b, Converters: pc.Processor.Storage.Blob.Converters})
+			targets = append(targets, processor.Target{Storage: b, Converters: pc.Processor.Storage.Blob.Converters,
+				KeyLayout: pc.Processor.Storage.Blob.KeyLayout})
 		}
 
 		if len(targets) == 0 {

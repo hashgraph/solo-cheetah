@@ -173,6 +173,60 @@ func ValidateConversionConfig(pipeline *PipelineConfig) error {
 	return nil
 }
 
+// ValidateKeyLayoutConfig validates the key layout of every storage target in a pipeline, enabled or not, so enabling
+// a target later can't introduce an error. Errors name the key under "processor.".
+//
+// The hieroBlockStream layout requires the target to list the gzipToZstd converter: it stores only ".blk.zstd" files,
+// and the mirror node never reads ".blk.gz". Its folder must be "block" (the default) or "consensusNode"; nodeId is
+// required, and must be non-negative, with "consensusNode", and must not be set with "block", where it would be ignored.
+func ValidateKeyLayoutConfig(pipeline *PipelineConfig) error {
+	if pipeline == nil || pipeline.Processor == nil {
+		return nil
+	}
+	for _, t := range pipeline.Processor.Storage.targets() {
+		if t.keyLayout == nil {
+			continue
+		}
+		if err := validateKeyLayout(t); err != nil {
+			return fmt.Errorf("storage.%s.keyLayout%w", t.key, err)
+		}
+	}
+	return nil
+}
+
+// validateKeyLayout checks one target's key layout. Errors start with the key below "keyLayout" (".hieroBlockStream…"),
+// or with ": " when no layout is set.
+func validateKeyLayout(t storageTarget) error {
+	hbs := t.keyLayout.HieroBlockStream
+	if hbs == nil {
+		return fmt.Errorf(": no layout set; must set %s", KeyLayoutHieroBlockStream)
+	}
+
+	switch hbs.Folder {
+	case "", HieroBlockFolderBlock:
+		if hbs.NodeId != nil {
+			return fmt.Errorf(".%s.nodeId: only used with folder %q; remove it, or set folder to %q",
+				KeyLayoutHieroBlockStream, HieroBlockFolderConsensusNode, HieroBlockFolderConsensusNode)
+		}
+	case HieroBlockFolderConsensusNode:
+		if hbs.NodeId == nil {
+			return fmt.Errorf(".%s.nodeId: required with folder %q", KeyLayoutHieroBlockStream, HieroBlockFolderConsensusNode)
+		}
+		if *hbs.NodeId < 0 {
+			return fmt.Errorf(".%s.nodeId: must be non-negative, got %d", KeyLayoutHieroBlockStream, *hbs.NodeId)
+		}
+	default:
+		return fmt.Errorf(".%s.folder: invalid folder %q; must be one of %s, %s",
+			KeyLayoutHieroBlockStream, hbs.Folder, HieroBlockFolderBlock, HieroBlockFolderConsensusNode)
+	}
+
+	if !slices.Contains(t.converters, ConverterGzipToZstd) {
+		return fmt.Errorf(".%s: requires the %s converter; add it to storage.%s.converters",
+			KeyLayoutHieroBlockStream, ConverterGzipToZstd, t.key)
+	}
+	return nil
+}
+
 // validateConverterList checks that a target's converters list names known converters, each at most once.
 func validateConverterList(ids []string) error {
 	seen := make(map[string]bool, len(ids))

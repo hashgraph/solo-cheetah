@@ -192,3 +192,35 @@ func TestHandler_Put_ConvertedCandidate(t *testing.T) {
 	assert.Equal(t, filepath.Join("uploads", "sub", "2026-12-17T00_00_00Z.rcd.zstd"), gotDest)
 	assert.Equal(t, origin, result.UploadResults[0].Origin)
 }
+
+// TestHandler_Put_KeyedCandidate checks that a candidate with a Key is stored at the Key under the prefix, not at the
+// path computed from its Name.
+func TestHandler_Put_KeyedCandidate(t *testing.T) {
+	rootDir := t.TempDir()
+	staged := filepath.Join(t.TempDir(), "cheetah-1.zstd")
+	require.NoError(t, os.WriteFile(staged, []byte("zstd"), 0o600))
+	origin := filepath.Join(rootDir, "block-0.0.3", "000000000000000000000000000000000123.blk.gz")
+	name := filepath.Join(rootDir, "block-0.0.3", "000000000000000000000000000000000123.blk.zstd")
+
+	var gotDest string
+	h := &handler{
+		id:          "test-handler",
+		storageType: "local",
+		rootDir:     rootDir,
+		pathPrefix:  "testnet",
+		syncFile: func(ctx context.Context, src string, dest string) (*core.UploadInfo, error) {
+			gotDest = dest
+			return &core.UploadInfo{Src: src, Dest: dest}, nil
+		},
+	}
+
+	stored := make(chan core.StorageResult, 1)
+	h.Put(context.Background(), core.ScannerResult{Path: origin}, []core.UploadCandidate{
+		{Src: staged, Name: name, Origin: origin, Key: "block/0000/0000/0000/0000/123.blk.zstd"},
+	}, stored)
+	result := <-stored
+
+	require.NoError(t, result.Error)
+	assert.Equal(t, "testnet/block/0000/0000/0000/0000/123.blk.zstd", gotDest)
+	assert.Equal(t, origin, result.UploadResults[0].Origin)
+}

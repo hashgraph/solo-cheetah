@@ -1,0 +1,33 @@
+# Uploads a consensus node's block stream files (blockStream.writerMode: FILE_AND_GRPC) to local MinIO, at the keys
+# the Hiero mirror node's importer reads (docs/CONFIGURATION.md, "Hiero Block Streams"). Start MinIO with
+# task run:minio-local, create the buckets with task setup:minio, and export AWS_ACCESS_KEY_ID=solo-cheetah and
+# AWS_SECRET_ACCESS_KEY=changeme (the local-only MinIO defaults).
+log:
+  level: info
+pipelines:
+  - name: block-streams
+    enabled: true
+    stopOnError: false
+    scanner:
+      directory: /tmp/solo-cheetah/data/hgcapp/blockStreams/block-0.0.3 # the node's own folder, never its buffer/
+      pattern: ".mf"
+      interval: 1s
+      batchSize: 100
+    processor:
+      maxProcessors: 4
+      fileMatcherConfigs:
+        - matcherType: basic
+          patterns: [".blk.gz"] # the marker is removed after upload, not uploaded
+      conversion:
+        stagingDir: /tmp/solo-cheetah/staging # must be outside scanner.directory
+        gzipToZstd:
+          level: default
+      storage:
+        blob:
+          enabled: true
+          url: "s3://cheetah?region=us-east-1&endpoint=http://localhost:9000&use_path_style=true&disable_https=true"
+          prefix: localnet # the mirror node's network folder
+          converters: [gzipToZstd] # required by the hieroBlockStream layout
+          keyLayout:
+            hieroBlockStream:
+              folder: block # or consensusNode, with nodeId

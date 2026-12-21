@@ -196,7 +196,9 @@ type conversionKey struct {
 //
 // Each file a target receives is converted by the first converter in the target's list that matches it, or
 // uploaded as found if none does. A file is converted at most once per converter, however many targets use the
-// result. On error, every file staged so far is removed and none is returned.
+// result. For a target with a key layout, each candidate's Key is then set from its Name (after conversion); a file
+// the layout rejects fails the whole marker with a *keyLayoutError, before anything is uploaded to any target. On
+// error, every file staged so far is removed and none is returned.
 func (p *processor) candidatesForTargets(ctx context.Context, paths []string) ([][]core.UploadCandidate, []string, error) {
 	converted := make(map[conversionKey]core.UploadCandidate)
 	var staged []string
@@ -205,26 +207,36 @@ func (p *processor) candidatesForTargets(ctx context.Context, paths []string) ([
 	for i, target := range p.targets {
 		candidates := make([]core.UploadCandidate, 0, len(paths))
 		for _, path := range paths {
-			c := p.converterFor(target, path)
-			if c == nil {
-				candidates = append(candidates, core.NewUploadCandidate(path))
-				continue
+			var candidate core.UploadCandidate
+			if c := p.converterFor(target, path); c == nil {
+				candidate = core.NewUploadCandidate(path)
+			} else {
+				key := conversionKey{converter: c.ID(), path: path}
+				var done bool
+				candidate, done = converted[key]
+				if !done {
+					var err error
+					candidate, err = convertFile(ctx, c, path)
+					if err != nil {
+						removeStaged(staged)
+						return nil, nil, err
+					}
+					converted[key] = candidate
+					// Never treat the original as staged: deleting it here would lose the file if an upload failed.
+					if candidate.Src != path {
+						staged = append(staged, candidate.Src)
+					}
+				}
 			}
 
-			key := conversionKey{converter: c.ID(), path: path}
-			candidate, done := converted[key]
-			if !done {
-				var err error
-				candidate, err = convertFile(ctx, c, path)
+			// The key is set on this target's copy only: another target may store the same file under another key.
+			if layout := p.keyLayoutFor(i); layout != nil {
+				objectKey, err := layout.Key(candidate.Name)
 				if err != nil {
 					removeStaged(staged)
-					return nil, nil, err
+					return nil, nil, &keyLayoutError{Layout: layout.ID(), File: path, Err: err}
 				}
-				converted[key] = candidate
-				// Never treat the original as staged: deleting it here would lose the file if an upload failed.
-				if candidate.Src != path {
-					staged = append(staged, candidate.Src)
-				}
+				candidate.Key = objectKey
 			}
 			candidates = append(candidates, candidate)
 		}
@@ -232,6 +244,14 @@ func (p *processor) candidatesForTargets(ctx context.Context, paths []string) ([
 	}
 
 	return perTarget, staged, nil
+}
+
+// keyLayoutFor returns the key layout of the i-th target, or nil if it has none.
+func (p *processor) keyLayoutFor(i int) KeyLayout {
+	if i < len(p.keyLayouts) {
+		return p.keyLayouts[i]
+	}
+	return nil
 }
 
 // converterFor returns the first of the target's converters that matches path, or nil.

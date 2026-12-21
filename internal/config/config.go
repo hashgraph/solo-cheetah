@@ -121,6 +121,38 @@ type GzipToZstdConfig struct {
 	Level string
 }
 
+// Key layout names and options, as set under storage.<target>.keyLayout.
+const (
+	// KeyLayoutHieroBlockStream is the name of the Hiero block stream key layout, storage.<target>.keyLayout.hieroBlockStream.
+	KeyLayoutHieroBlockStream = "hieroBlockStream"
+	// HieroBlockFolderBlock stores blocks under "<prefix>/block/", the canonical folder the mirror node reads first.
+	HieroBlockFolderBlock = "block"
+	// HieroBlockFolderConsensusNode stores blocks under "<prefix>/consensus-node/<nodeId>/", the per-node folder the
+	// mirror node falls back to.
+	HieroBlockFolderConsensusNode = "consensusNode"
+)
+
+// KeyLayoutConfig selects how a storage target names the objects it stores (storage.<target>.keyLayout). Without
+// one, a file is stored under its path relative to the scanner directory. At most one layout may be set.
+type KeyLayoutConfig struct {
+	// HieroBlockStream stores each block file where the Hiero mirror node's importer reads it.
+	HieroBlockStream *HieroBlockStreamLayoutConfig
+}
+
+// HieroBlockStreamLayoutConfig holds the options of the Hiero block stream key layout
+// (storage.<target>.keyLayout.hieroBlockStream).
+//
+// Each file must be a converted block file, "<block number>.blk.zstd" (so the target must list the gzipToZstd
+// converter). It is stored as "<prefix>/block/<split name>" or "<prefix>/consensus-node/<nodeId>/<split name>", where
+// the split name is the block number zero-padded to 19 digits with a '/' after every 4 digits, then ".blk.zstd":
+// block 123 is "0000/0000/0000/0000/123.blk.zstd".
+type HieroBlockStreamLayoutConfig struct {
+	// Folder is "block" (the canonical folder) or "consensusNode" (the per-node folder). Default: "block".
+	Folder string
+	// NodeId is the consensus node's numeric node ID (not its account ID), required when Folder is "consensusNode".
+	NodeId *int64
+}
+
 type MarkerCheckConfig struct {
 	// CheckInterval is delay between attempts to check a marker file.
 	CheckInterval string
@@ -148,11 +180,12 @@ type StorageConfig struct {
 	LocalDir *LocalDirConfig
 }
 
-// storageTarget is one storage target's key under processor.storage and the converters it lists.
+// storageTarget is one storage target's key under processor.storage, the converters it lists and its key layout.
 type storageTarget struct {
 	key        string
 	enabled    bool
 	converters []string
+	keyLayout  *KeyLayoutConfig
 }
 
 // targets returns every configured storage target, in a fixed order.
@@ -168,10 +201,12 @@ func (s *StorageConfig) targets() []storageTarget {
 		ts = append(ts, storageTarget{key: "gcs", enabled: s.GCS.Enabled, converters: s.GCS.Converters})
 	}
 	if s.Blob != nil {
-		ts = append(ts, storageTarget{key: "blob", enabled: s.Blob.Enabled, converters: s.Blob.Converters})
+		ts = append(ts, storageTarget{key: "blob", enabled: s.Blob.Enabled, converters: s.Blob.Converters,
+			keyLayout: s.Blob.KeyLayout})
 	}
 	if s.LocalDir != nil {
-		ts = append(ts, storageTarget{key: "localDir", enabled: s.LocalDir.Enabled, converters: s.LocalDir.Converters})
+		ts = append(ts, storageTarget{key: "localDir", enabled: s.LocalDir.Enabled, converters: s.LocalDir.Converters,
+			keyLayout: s.LocalDir.KeyLayout})
 	}
 	return ts
 }
@@ -215,6 +250,9 @@ type BlobConfig struct {
 	// ["gzipToZstd"]). Each file is converted by the first converter in the list that matches it, and uploaded as
 	// found if none does. Empty by default.
 	Converters []string
+	// KeyLayout, when set, names this target's objects by a layout instead of by their path under the scanner
+	// directory (e.g. keyLayout.hieroBlockStream). Not set by default.
+	KeyLayout *KeyLayoutConfig
 }
 
 // BucketConfig holds the configuration for an S3 or GCS bucket.
@@ -253,6 +291,9 @@ type LocalDirConfig struct {
 	// ["gzipToZstd"]). Each file is converted by the first converter in the list that matches it, and uploaded as
 	// found if none does. Empty by default.
 	Converters []string
+	// KeyLayout, when set, names this target's objects by a layout instead of by their path under the scanner
+	// directory (e.g. keyLayout.hieroBlockStream). Not set by default.
+	KeyLayout *KeyLayoutConfig
 }
 
 type FileMatcherConfig struct {
@@ -401,6 +442,11 @@ func Validate(cfg *Config) error {
 			if err := ValidateConversionConfig(pipeline); err != nil {
 				return fmt.Errorf("pipeline[%d].processor.%w", i, err)
 			}
+
+			// Validate key layouts
+			if err := ValidateKeyLayoutConfig(pipeline); err != nil {
+				return fmt.Errorf("pipeline[%d].processor.%w", i, err)
+			}
 		}
 	}
 
@@ -467,6 +513,11 @@ func initializeNestedStructs(cfg *Config) {
 
 		if pipeline.Processor.Storage == nil {
 			pipeline.Processor.Storage = &StorageConfig{}
+		}
+		for _, t := range pipeline.Processor.Storage.targets() {
+			if t.keyLayout != nil && t.keyLayout.HieroBlockStream != nil && t.keyLayout.HieroBlockStream.Folder == "" {
+				t.keyLayout.HieroBlockStream.Folder = HieroBlockFolderBlock
+			}
 		}
 		if pipeline.Processor.Storage.S3 == nil {
 			pipeline.Processor.Storage.S3 = &BucketConfig{}
