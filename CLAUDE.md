@@ -61,7 +61,7 @@ reload and graceful shutdown.
 
 ## Keeping context small
 
-- **Never read these whole:** `vendor/` (generated), `go.sum`, `recordStreams.tar.gz` (≈75 MB sample data),. For long docs
+- **Never read these whole:** `vendor/` (≈60 MB of committed third-party code), `go.sum`, `recordStreams.tar.gz` (≈75 MB sample data),. For long docs
   (`docs/ARCHITECTURE.md`, `docs/DEVELOPMENT.md`), `grep -n '^##'` first, then read the section.
 - **Test narrowly, then once in full.** While iterating, `go test -race` on the packages you changed. Run
   `task lint:check` and `task test` once before committing (the log-trimming commands are in
@@ -115,4 +115,6 @@ Every job runs on the self-hosted `solo-linux-medium` runners. Files follow `NNN
 - **Blob multipart upload stays disabled** (`3554a59`): it was turned off to keep memory on par with the S3 handler.
 - **Required job names and `custom-job-label`s** (`Build`, `Unit Tests`, `Standard`, `Merge Queue`, `Title Check`):
   renaming one blocks every PR until the rulesets change.
-- **Generated outputs**: `vendor/`, `bin/`, `internal/version/COMMIT` and `VERSION`, `unit-test-report.md`, `cover.out`.
+- **`vendor/`**: committed, but written only by `task vendor` after a `go.mod` / `go.sum` change; never edit it by
+  hand (`task vendor:check` fails CI if it doesn't match).
+- **Generated outputs**: `bin/`, `internal/version/COMMIT` and `VERSION`, `unit-test-report.md`, `cover.out`.

@@ -6,6 +6,7 @@ This guide is for developers who want to contribute to or modify Solo Cheetah.
 
 - [Prerequisites](#prerequisites)
 - [Building the Project](#building-the-project)
+  - [Vendored Dependencies](#vendored-dependencies)
 - [Development Configuration Files](#development-configuration-files)
 - [Running Cheetah Locally](#running-cheetah-locally)
   - [Prerequisites](#prerequisites-1)
@@ -85,6 +86,21 @@ This guide is for developers who want to contribute to or modify Solo Cheetah.
    ```
 
 This will create platform-specific binaries in the `bin/` directory.
+
+### Vendored Dependencies
+
+Every third-party package the build uses is committed in `vendor/`, exactly as `go mod vendor` writes it, so a
+release is built from code that is in the repository and was reviewed in a pull request, not fetched from the module
+proxy at build time. `task build` compiles with `-mod=vendor`.
+
+- **Changing a dependency:** `go get <module>@<version>`, `go mod tidy`, then `task vendor`, and commit `go.mod`,
+  `go.sum` and `vendor/` together. Never edit files under `vendor/` by hand.
+- **CI check:** `task vendor:check` (run before the build in `800-call-code-compiles.yaml`) fails if `go.mod` isn't
+  tidy, if the module cache doesn't match `go.sum`, or if `go mod vendor` would change anything in `vendor/`.
+- **Ignore rules:** the last block of `.gitignore` re-includes `vendor/**`, because broader rules (`*.org`, `tags`)
+  would otherwise drop vendored files, and then ignores `.DS_Store` again. Keep it last.
+- **Reviewing:** `.gitattributes` marks `vendor/**` as generated, so pull request diffs collapse it; expand it to
+  review a dependency change.
 
 ---
 ## Development Configuration Files
@@ -633,6 +649,8 @@ Solo Cheetah uses [Task](https://taskfile.dev/) for common development tasks:
 | Command                | Description                                          |
 |------------------------|------------------------------------------------------|
 | `task build`           | Build executables for all platforms                  |
+| `task vendor`          | Write `vendor/` from `go.mod` and `go.sum`           |
+| `task vendor:check`    | Check `vendor/` matches `go.mod` and `go.sum`        |
 | `task run`             | Run cheetah locally                                  |
 | `task test`            | Run unit tests                                       |
 | `task test:e2e`        | Run all e2e storage tests (blob + legacy S3/GCS)     |
@@ -685,7 +703,7 @@ solo-cheetah/
 │   ├── data/            # Test data
 │   └── e2e/             # End-to-end tests
 ├── docs/                # Documentation
-└── vendor/              # Vendored dependencies
+└── vendor/              # Vendored dependencies (committed; task vendor)
 ```
 
 ---
@@ -825,11 +843,11 @@ dlv debug ./cmd/cheetah -- upload --config config.yaml
 
 ### Build Failures
 
-**Issue:** `cannot find package`
+**Issue:** `cannot find package` or `inconsistent vendoring`
 
 ```bash
 go mod tidy
-go mod vendor
+task vendor   # then commit go.mod, go.sum and vendor/
 ```
 
 **Issue:** Version conflicts

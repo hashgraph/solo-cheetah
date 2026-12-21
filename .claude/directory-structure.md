@@ -23,7 +23,9 @@ request that adds, moves or removes a package or top-level directory.
 - `Taskfile.yaml` — the build entry point (`.claude/build-commands.md`). `Dockerfile` — Debian slim image that copies
   the prebuilt `bin/cheetah-linux-<arch>`, checks its `.sha256`, and runs as `cheetah` (UID/GID 2000).
   `repro-sources-list.sh` pins the Debian snapshot for reproducible image builds.
-- `go.mod`, `go.sum`. `vendor/` and `bin/` are generated and gitignored.
+- `go.mod`, `go.sum`, and `vendor/`: the third-party code every build uses, committed exactly as `task vendor` writes
+  it and checked by `task vendor:check`. `.gitattributes` marks it generated, so PR diffs collapse it. `bin/` is
+  generated and gitignored.
 - `recordStreams.tar.gz` — a large (≈75 MB) local sample of record streams; gitignored (`*.gz`). Never read or commit it.
 
 ## Application

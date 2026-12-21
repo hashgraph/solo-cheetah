@@ -25,7 +25,9 @@ paths:
   parallel (`t.Setenv(...)` forces that). Run with `-race`, as CI does.
 - **Coverage.** `.testcoverage.yml` sets 80% per package and in total, 60% per file (`task test:coverage`). Add tests
   with the code, in the same PR.
-- **Dependencies.** `go mod tidy` after any import change; `vendor/` is generated (`task vendor`) and gitignored, so
-  never commit it. Explain every `go.mod` change in the PR (the template requires a repository manager's approval).
+- **Dependencies.** `go mod tidy` after any import change, then `task vendor`, and commit `go.mod`, `go.sum` and
+  `vendor/` together: builds use the committed `vendor/` (`-mod=vendor`) and CI's `task vendor:check` fails if they
+  disagree. Never edit `vendor/` by hand. Explain every `go.mod` change in the PR (the template requires a repository
+  manager's approval).
 - **Generated files.** `internal/version/COMMIT` and `VERSION` come from `go generate` (`task generate`); don't edit
   or commit them.

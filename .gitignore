@@ -465,7 +465,6 @@ secring.*
 
 ### Ignore Generated resources
 .task
-vendor
 test/data/hgcapp
 test_data/backup
 test/data/backup
@@ -480,3 +479,9 @@ internal/version/VERSION
 .claude/settings.local.json
 .claude/scheduled_tasks.lock
 CLAUDE.local.md
+
+### Vendored dependencies are committed (docs/DEVELOPMENT.md, "Vendored Dependencies"). Keep this block last: it
+### re-includes every file `go mod vendor` writes, which rules above (such as *.org and tags) would otherwise drop,
+### and then ignores macOS Finder metadata again.
+!vendor/**
+vendor/**/.DS_Store

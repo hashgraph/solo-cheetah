@@ -44,6 +44,9 @@ jobs:
         with:
           go-version: ${{ inputs.go-version || '1.27.5' }}
 
+      - name: Verify Vendored Dependencies
+        run: task vendor:check
+
       - name: Compile Code
         run: task build
 
