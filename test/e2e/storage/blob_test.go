@@ -65,7 +65,7 @@ func TestBlob_Put(t *testing.T) {
 	stored := make(chan core.StorageResult)
 	go func() {
 		defer close(stored)
-		handler.Put(context.Background(), marker, files, stored)
+		handler.Put(context.Background(), marker, asCandidates(files), stored)
 	}()
 
 	for result := range stored {
