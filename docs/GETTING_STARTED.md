@@ -197,6 +197,12 @@ You can use both matchers together to handle complex scenarios!
 # Download the latest release
 wget https://github.com/hashgraph/solo-cheetah/releases/latest/download/cheetah-linux-amd64
 
+# Optional: verify its Sigstore signature (see docs/DEVELOPMENT.md, "Verifying a Release")
+wget https://github.com/hashgraph/solo-cheetah/releases/latest/download/cheetah-linux-amd64.sigstore.json
+cosign verify-blob cheetah-linux-amd64 --bundle cheetah-linux-amd64.sigstore.json \
+  --certificate-identity-regexp '^https://github\.com/hashgraph/solo-cheetah/\.github/workflows/100-user-deploy-release-artifact\.yaml@refs/heads/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
 # Make it executable
 chmod +x cheetah-linux-amd64
 sudo mv cheetah-linux-amd64 /usr/local/bin/cheetah

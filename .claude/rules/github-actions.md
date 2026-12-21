@@ -34,7 +34,10 @@ paths:
   `Unit Tests / Merge Queue`. Renaming a workflow or its file is safe; renaming one of those jobs or a
   `custom-job-label` blocks every PR until the ruleset is updated.
 - **Releases.** `100-user-deploy-release-artifact.yaml` runs semantic-release (`.releaserc`), which writes
-  `internal/version/VERSION` and runs `task hash` and `task sign`, then builds and pushes the image to GHCR. Secrets:
+  `internal/version/VERSION` and runs `task hash`, `task sign` (GPG), `task sbom` (syft) and `task sign:sigstore`
+  (keyless cosign); the workflow then attests the binaries (`actions/attest-build-provenance`, `actions/attest-sbom`),
+  builds and pushes the image with BuildKit SBOM and provenance, signs it by digest with cosign, and attests it. It
+  needs `id-token: write` and `attestations: write` for the keyless signing. Secrets:
   `GH_ACCESS_TOKEN`, `GPG_KEY_CONTENTS`, `GPG_KEY_PASSPHRASE`. The agent never dispatches it (`gh workflow run` is
   denied).
 - **No CodeQL.** Static analysis comes from the Wiz scanners (SAST, IaC, secrets, vulnerabilities) that run on every

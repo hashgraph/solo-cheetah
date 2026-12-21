@@ -102,6 +102,39 @@ tasks:
     cmds:
       - task: "sign:cheetah:all"
 
+  sbom:
+    desc: "Write an SPDX SBOM for each binary to bin/<binary>.spdx.json (needs syft; SYFT overrides the command)"
+    cmds:
+      # syft reads the module list Go embeds in each binary, so each SBOM lists exactly the vendored modules linked
+      # into that binary, at the versions in go.mod.
+      - |
+        set -euo pipefail
+        VERSION="$(tr -d '[:space:]' < internal/version/VERSION)"
+        for os in {{range .OS}}{{.}} {{end}}; do
+          for arch in {{range .ARCH}}{{.}} {{end}}; do
+            bin="bin/cheetah-${os}-${arch}"
+            "${SYFT:-syft}" scan "file:${bin}" --source-name cheetah --source-version "${VERSION}" \
+              --output "spdx-json=${bin}.spdx.json"
+          done
+        done
+
+  sign:sigstore:
+    desc: "Sign each binary and its SBOM keyless with Sigstore to <file>.sigstore.json (needs cosign and an OIDC identity)"
+    cmds:
+      # Keyless: cosign gets a short-lived certificate for the workflow's OIDC identity (GitHub Actions needs
+      # id-token: write) and records the signature in the Rekor transparency log. Each bundle holds the signature,
+      # the certificate and the log entry, so cosign verify-blob can check it offline.
+      - |
+        set -euo pipefail
+        for os in {{range .OS}}{{.}} {{end}}; do
+          for arch in {{range .ARCH}}{{.}} {{end}}; do
+            bin="bin/cheetah-${os}-${arch}"
+            for f in "${bin}" "${bin}.spdx.json"; do
+              "${COSIGN:-cosign}" sign-blob --yes --bundle "${f}.sigstore.json" "${f}"
+            done
+          done
+        done
+
   build:image:
     desc: "Build Docker image"
     deps:

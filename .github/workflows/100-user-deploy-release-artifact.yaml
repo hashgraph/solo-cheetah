@@ -24,6 +24,9 @@ defaults:
 permissions:
   contents: read
   packages: write
+  # Keyless Sigstore signing (cosign) and GitHub artifact attestations both need the workflow's OIDC token.
+  id-token: write
+  attestations: write
 
 jobs:
   create-github-release:
@@ -106,12 +109,25 @@ jobs:
             [registry."docker.io"]
               mirrors = ["https://hub.mirror.docker.lat.ope.eng.hashgraph.io"]
 
+      - name: Install Syft
+        id: syft
+        uses: step-security/sbom-action/download-syft@eb16f44c4d6e93eb081c681c2be26df28c3ad79a # v0.24.3
+        with:
+          syft-version: v1.58.0
+
+      - name: Install Cosign
+        uses: step-security/cosign-installer@7eabe06ab43b288a5a840b4df320caecc0e3d597 # v4.1.4
+        with:
+          cosign-release: v3.1.7
+
       - name: Install Semantic Release
         run: npm install -g semantic-release@24.2.4 @semantic-release/exec@7.1.0 conventional-changelog-conventionalcommits@8.0.0
 
       - name: Publish Semantic Release
         env:
           GITHUB_TOKEN: ${{ secrets.GH_ACCESS_TOKEN }}
+          # task sbom runs syft through this path (download-syft doesn't add it to PATH).
+          SYFT: ${{ steps.syft.outputs.cmd }}
         run: |
           FLAGS=""
           if [[ "${{ inputs.dry-run-enabled }}" == "true" ]]; then
@@ -120,11 +136,61 @@ jobs:
           
           npx semantic-release ${FLAGS}
 
+      # semantic-release's prepare step (task sign:sigstore) writes the Sigstore bundles only when it publishes a
+      # release, so their presence says the binaries in bin/ are the released ones.
+      - name: Check Released Binaries
+        id: released
+        run: |
+          if [[ -f bin/cheetah-linux-amd64.sigstore.json ]]; then
+            echo "binaries=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "binaries=false" >> "${GITHUB_OUTPUT}"
+          fi
+
+      - name: Attest Binary Provenance
+        if: ${{ steps.released.outputs.binaries == 'true' }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            bin/cheetah-linux-amd64
+            bin/cheetah-linux-arm64
+            bin/cheetah-darwin-amd64
+            bin/cheetah-darwin-arm64
+
+      - name: Attest SBOM (linux/amd64)
+        if: ${{ steps.released.outputs.binaries == 'true' }}
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-path: bin/cheetah-linux-amd64
+          sbom-path: bin/cheetah-linux-amd64.spdx.json
+
+      - name: Attest SBOM (linux/arm64)
+        if: ${{ steps.released.outputs.binaries == 'true' }}
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-path: bin/cheetah-linux-arm64
+          sbom-path: bin/cheetah-linux-arm64.spdx.json
+
+      - name: Attest SBOM (darwin/amd64)
+        if: ${{ steps.released.outputs.binaries == 'true' }}
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-path: bin/cheetah-darwin-amd64
+          sbom-path: bin/cheetah-darwin-amd64.spdx.json
+
+      - name: Attest SBOM (darwin/arm64)
+        if: ${{ steps.released.outputs.binaries == 'true' }}
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-path: bin/cheetah-darwin-arm64
+          sbom-path: bin/cheetah-darwin-arm64.spdx.json
+
       - name: Retrieve Container Version
         id: version
         run: echo "number=$(cat internal/version/VERSION | tr -d '[:space:]')" >> "${GITHUB_OUTPUT}"
 
       - name: Build Docker Image
+        id: image
         uses: step-security/docker-build-push-action@a8c3d08b23f8be6aeed43eb1a14ce6fe51284438 # v6.18.0
         env:
           SOURCE_DATE_EPOCH: ${{ steps.commit.outputs.source-date }}
@@ -136,7 +202,27 @@ jobs:
             SOURCE_DATE_EPOCH=${{ steps.commit.outputs.source-date }}
           push: ${{ !inputs.dry-run-enabled }}
           load: false
+          # BuildKit attaches an SPDX SBOM and SLSA provenance to each platform's image, referenced from the index
+          # that cosign signs below.
+          sbom: true
+          provenance: mode=max
           tags: |
             ${{ env.DOCKER_REGISTRY }}/${{ github.repository }}/${{ env.DOCKER_IMAGE_NAME }}:${{ steps.version.outputs.number }}
             ${{ env.DOCKER_REGISTRY }}/${{ github.repository }}/${{ env.DOCKER_IMAGE_NAME }}:${{ steps.version.outputs.number }}-${{ steps.commit.outputs.sha-abbrev }}
             ${{ env.DOCKER_REGISTRY }}/${{ github.repository }}/${{ env.DOCKER_IMAGE_NAME }}:${{ steps.version.outputs.number }}-${{ steps.commit.outputs.oci-date }}
+
+      - name: Sign Docker Image
+        if: ${{ !inputs.dry-run-enabled }}
+        env:
+          IMAGE: ${{ env.DOCKER_REGISTRY }}/${{ github.repository }}/${{ env.DOCKER_IMAGE_NAME }}@${{ steps.image.outputs.digest }}
+        # --recursive signs the index and every platform manifest. Signing by digest, not tag, pins the signature to
+        # exactly the bytes pushed above, including the SBOM and provenance attestations the index references.
+        run: cosign sign --yes --recursive "${IMAGE}"
+
+      - name: Attest Docker Image Provenance
+        if: ${{ !inputs.dry-run-enabled }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.DOCKER_REGISTRY }}/${{ github.repository }}/${{ env.DOCKER_IMAGE_NAME }}
+          subject-digest: ${{ steps.image.outputs.digest }}
+          push-to-registry: true

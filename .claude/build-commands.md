@@ -47,6 +47,10 @@ task test >"$TMPDIR/test.log" 2>&1; echo "exit $?"; grep -nE '"Action":"fail"|FA
 - `task hash` / `task sign` — `bin/cheetah-<os>-<arch>.sha256` per binary, then GPG-sign the hash and the binary
   (`hash:cheetah:all`, `sign:cheetah:all` and their internal `:os`/`:arch` fan-outs). Run by semantic-release in the
   release workflow; don't run `sign` locally.
+- `task sbom` — an SPDX SBOM per binary, `bin/cheetah-<os>-<arch>.spdx.json`, from the module list Go embeds in the
+  binary (syft; `SYFT` overrides the command). `task sign:sigstore` — keyless Sigstore bundles
+  (`<file>.sigstore.json`) for each binary and each SBOM (cosign; `COSIGN` overrides the command); it needs an OIDC
+  identity, so it runs only in the release workflow. Both run in semantic-release's `prepare` step after `task sign`.
 - `task build:image` — `hash`, then `docker build` as `solo-cheetah`. `task run:image` runs it on the `cheetah` network
   with `test/config/.cheetah/cheetah-container.yaml`, data and logs under `/tmp/solo-cheetah`, pprof on 6060.
 - `task load` — tags the local image `ghcr.io/hashgraph/solo-cheetah/cheetah:local` and loads it into the kind cluster
