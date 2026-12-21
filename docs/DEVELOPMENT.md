@@ -780,6 +780,14 @@ log:
   level: debug
   fileLogging: true
   directory: ./logs
+  fileName: cheetah.log
+```
+
+The console shows readable text. The log file has one JSON object per line, with `level`, `pid`, `time`, `message` and
+the event's own fields at the top level, so it can be filtered with `jq` or shipped to a log system as is:
+
+```bash
+jq -c 'select(.level == "error") | {time, message, error}' ./logs/cheetah.log
 ```
 
 ### Trace the Pipeline Lifecycle
