@@ -100,10 +100,12 @@ with `git switch --detach <sha>` then `git branch -f <name> <sha>`.
 
 ### A green run can hide a broken tree
 
-Three things here are generated, git-ignored, and can disagree with the sources after a rebase:
+Three things here are generated and can disagree with the sources after a rebase:
 
-- `vendor/`: a `go.mod` / `go.sum` conflict resolved by hand can leave `vendor/modules.txt`
-  describing the old module set ("inconsistent vendoring"), or worse, building against it.
+- `vendor/` (committed): a `go.mod` / `go.sum` conflict resolved by hand can leave
+  `vendor/modules.txt` describing the old module set ("inconsistent vendoring"), or worse, building
+  against it. Never resolve a conflict inside `vendor/` by hand: settle `go.mod` and `go.sum`, run
+  `task vendor`, and commit what it writes.
 - `internal/version/COMMIT` and `VERSION`, written by `go generate`.
 - the Go build and test caches: a cached `ok` replays for inputs Go thinks are unchanged.
 
@@ -111,14 +113,15 @@ After resolving conflicts in a stack, trust a clean run, not an incremental one:
 
 ```bash
 go mod tidy && git diff --exit-code -- go.mod go.sum
-task vendor && task generate
+task vendor && git status --short -- vendor   # commit anything it lists
+task vendor:check && task generate
 go build ./... && go test -race -count=1 ./internal/... ./pkg/... ./cmd/...
 ```
 
 ### Don't hand-merge `go.sum`
 
 Take the lower branch's `go.mod` and `go.sum`, re-apply only the upper branch's own dependency
-change with `go get`, then `go mod tidy`. A hand-merged `go.sum` can pass locally and fail
+change with `go get`, then `go mod tidy` and `task vendor`. A hand-merged `go.sum` can pass locally and fail
 `go mod verify` in CI, and a dependency change still needs a repository manager's approval on the
 PR that introduces it.
 

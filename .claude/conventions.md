@@ -15,7 +15,8 @@ Repository-wide conventions. Area rules load with the files they cover (`.claude
 - **One concern per pull request.** Keep each PR small enough to review in one sitting, tests included; split larger
   work into a stack (skill `gh-stack-workflow`).
 - **`go.mod` / `go.sum` changes are explained.** The PR template asks that every dependency change be explained to and
-  approved by a repository manager. Don't add a dependency without a reason; prefer the standard library.
+  approved by a repository manager. Don't add a dependency without a reason; prefer the standard library. The
+  vendored code is committed with it (`task vendor`), so reviewers can read exactly what changes.
 - **American English in prose.** Documentation, comments, commit messages, and PR and issue text use American
   spellings: `behavior`, `color`, `license`, `-ize`. Identifiers and external names are exempt.
 - **GitHub Actions.** Every external action is pinned by full SHA with a `# vX.Y.Z` trailing comment, preferring the

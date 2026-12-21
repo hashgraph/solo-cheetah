@@ -1,0 +1,3 @@
+# Vendored dependencies are committed exactly as `go mod vendor` writes them and checked by `task vendor:check`.
+# Collapse them in pull request diffs and leave them out of the language statistics.
+vendor/** linguist-generated=true

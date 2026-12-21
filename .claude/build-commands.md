@@ -22,13 +22,16 @@ task test >"$TMPDIR/test.log" 2>&1; echo "exit $?"; grep -nE '"Action":"fail"|FA
 
 ## Every task, from `Taskfile.yaml`
 
-- `task build` — `vendor`, then `clean` (removes `bin/` **and runs `go clean -cache -testcache`**, so the next build
+- `task build` — `clean` (removes `bin/` **and runs `go clean -cache -testcache`**, so the next build
   and test start cold), `generate`, and cross-compiles `bin/cheetah-<os>-<arch>` for linux/darwin × amd64/arm64
-  (`-trimpath`, `-ldflags "-w -s"`). Prefer `go build ./...` while iterating. Internal helpers:
+  from the committed `vendor/` (`-mod=vendor`, `-trimpath`, `-ldflags "-w -s"`). Prefer `go build ./...` while iterating. Internal helpers:
   `build:cheetah:all`, `build:cheetah:all:os`, `build:cheetah:all:arch`, `build:cheetah`.
 - `task generate` — `go generate ./...`: writes the gitignored `internal/version/COMMIT` and `VERSION`
   (`internal/version/generate_version_unix.sh`). `build` and the test tasks run it first.
-- `task vendor` — `go mod vendor`. `vendor/` is gitignored; `build` runs it first.
+- `task vendor` — `go mod vendor`. `vendor/` is committed: run it after any `go.mod` / `go.sum` change and commit
+  the result in the same commit.
+- `task vendor:check` — `go mod tidy -diff`, `go mod verify`, then `go mod vendor` and fails if `vendor/`, `go.mod`
+  or `go.sum` changed. CI runs it before `task build` (`800-call-code-compiles.yaml`).
 - `task clean` — removes `bin/` and `unit-test-report.md`, and clears the Go build and test caches.
 - `task lint` — `go fmt -x ./...`: **rewrites** files. `task lint:check` is the read-only check CI runs.
 - `task test` / `task test:unit` — `generate`, then `go test -race -cover -json` over `./internal/... ./pkg/...

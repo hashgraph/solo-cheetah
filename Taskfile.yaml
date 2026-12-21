@@ -35,9 +35,23 @@ tasks:
       - "go clean -cache -testcache"
 
   vendor:
-    desc: "Download and vendor Go dependencies"
+    desc: "Write vendor/ from go.mod and go.sum; commit the result with the go.mod/go.sum change"
     cmds:
       - "go mod vendor"
+
+  vendor:check:
+    desc: "Check go.mod is tidy, the module cache matches go.sum, and the committed vendor/ matches both"
+    cmds:
+      - "go mod tidy -diff"
+      - "go mod verify"
+      - "go mod vendor"
+      - |
+        CHANGED="$(git status --porcelain -- vendor go.mod go.sum)"
+        if [[ -n "${CHANGED}" ]]; then
+          echo "vendor/ does not match go.mod and go.sum; run 'task vendor' and commit the result:"
+          echo "${CHANGED}" | head -50
+          exit 1
+        fi
 
   lint:
     desc: "Format Go source files"
@@ -51,8 +65,6 @@ tasks:
 
   build:
     desc: "Build executables for all platforms"
-    deps:
-      - "vendor"
     cmds:
       - task: "clean"
       - task: "generate"
@@ -188,7 +200,7 @@ tasks:
       GOOS: "{{coalesce .GOOS OS}}"
       GOARCH: "{{coalesce .GOARCH ARCH}}"
     cmds:
-      - cmd: go build -ldflags='{{.LDFLAGS}}' -trimpath -o bin/cheetah-{{coalesce .GOOS OS}}-{{coalesce .GOARCH ARCH}} ./cmd/cheetah
+      - cmd: go build -mod=vendor -ldflags='{{.LDFLAGS}}' -trimpath -o bin/cheetah-{{coalesce .GOOS OS}}-{{coalesce .GOARCH ARCH}} ./cmd/cheetah
       - cmd: chmod +x bin/cheetah-{{coalesce .GOOS OS}}-{{coalesce .GOARCH ARCH}}
 
   hash:cheetah:all:
