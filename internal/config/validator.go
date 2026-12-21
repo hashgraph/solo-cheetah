@@ -8,7 +8,20 @@ import (
 	"strings"
 
 	"github.com/pkg/errors"
+	"golang.hedera.com/solo-cheetah/pkg/logx"
 )
+
+// ValidateLogConfig validates the log block. A nil block is valid: the defaults apply. Errors name the key under
+// "log.".
+func ValidateLogConfig(log *logx.LoggingConfig) error {
+	if log == nil {
+		return nil
+	}
+	if err := logx.ValidateConsoleFormat(log.ConsoleFormat); err != nil {
+		return fmt.Errorf("log.consoleFormat: %w", err)
+	}
+	return nil
+}
 
 // ValidateBucketConfig validates the S3 bucket configuration.
 //

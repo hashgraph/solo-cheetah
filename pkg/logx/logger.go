@@ -1,9 +1,11 @@
 package logx
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"path"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,14 +19,27 @@ var (
 	loggerMux sync.RWMutex // protects logger re-initialization
 	startTime time.Time
 	pid       = os.Getpid()
+
+	// consoleOut is where console output goes. Tests replace it to capture the console.
+	consoleOut io.Writer = os.Stdout
+)
+
+// Console formats, for LoggingConfig.ConsoleFormat. They are matched without regard to case.
+const (
+	// ConsoleFormatText writes colored, human-readable lines (zerolog.ConsoleWriter). It is the default.
+	ConsoleFormatText = "text"
+	// ConsoleFormatJSON writes one JSON event per line, with the same fields as the log file.
+	ConsoleFormatJSON = "json"
 )
 
 // LoggingConfig holds the configuration for logging.
 type LoggingConfig struct {
 	// Level is the log level to use (e.g., "Info", "Debug").
 	Level string
-	// ConsoleLogging enables logging to the console.
+	// ConsoleLogging enables logging to the console (stdout). When false, nothing is written to stdout.
 	ConsoleLogging bool
+	// ConsoleFormat is the console output format: ConsoleFormatText (the default when empty) or ConsoleFormatJSON.
+	ConsoleFormat string
 	// FileLogging enables logging to a file.
 	FileLogging bool
 	// Directory specifies the directory for log files (used if FileLogging is enabled).
@@ -61,15 +76,17 @@ func initializeLogger(cfg *LoggingConfig) error {
 	if err != nil {
 		return err
 	}
+	// Check every setting before changing anything, so an invalid config leaves the current logger as it was.
+	if err := ValidateConsoleFormat(cfg.ConsoleFormat); err != nil {
+		return err
+	}
 	zerolog.SetGlobalLevel(l)
 	zerolog.ErrorStackMarshaler = pkgerrors.MarshalStack
 
-	console := zerolog.ConsoleWriter{
-		Out:        os.Stdout,
-		TimeFormat: time.RFC3339,
-	}
-
 	var writers []io.Writer
+	if cfg.ConsoleLogging {
+		writers = append(writers, newConsoleWriter(cfg.ConsoleFormat))
+	}
 	if cfg.FileLogging {
 		logFile, err := newRollingFile(cfg)
 		if err != nil {
@@ -79,9 +96,11 @@ func initializeLogger(cfg *LoggingConfig) error {
 		// Write the rotating file directly. Wrapping it in a zerolog.Logger would make that logger re-log each
 		// already-encoded event as the message of a new one, so every line would nest the event in a JSON string.
 		// The logger built below adds the time and pid fields to each event.
-		writers = append(writers, console, logFile)
-	} else {
-		writers = append(writers, console)
+		writers = append(writers, logFile)
+	}
+	if len(writers) == 0 {
+		// Both outputs are off: log nowhere.
+		writers = append(writers, io.Discard)
 	}
 
 	mw := zerolog.MultiLevelWriter(writers...)
@@ -163,6 +182,29 @@ func ExecutionTime() string {
 
 func GetPid() int {
 	return pid
+}
+
+// ValidateConsoleFormat returns an error unless format is empty, ConsoleFormatText or ConsoleFormatJSON, in any case.
+func ValidateConsoleFormat(format string) error {
+	switch strings.ToLower(format) {
+	case "", ConsoleFormatText, ConsoleFormatJSON:
+		return nil
+	default:
+		return fmt.Errorf("invalid console format %q; must be one of %s, %s", format, ConsoleFormatText, ConsoleFormatJSON)
+	}
+}
+
+// newConsoleWriter returns the console writer for format. JSON events go to consoleOut as they are, so a log collector
+// reading stdout gets the same lines as the log file; anything else (text, or empty) goes through
+// zerolog.ConsoleWriter. The format must already have passed ValidateConsoleFormat.
+func newConsoleWriter(format string) io.Writer {
+	if strings.EqualFold(format, ConsoleFormatJSON) {
+		return consoleOut
+	}
+	return zerolog.ConsoleWriter{
+		Out:        consoleOut,
+		TimeFormat: time.RFC3339,
+	}
 }
 
 func newRollingFile(cfg *LoggingConfig) (io.Writer, error) {

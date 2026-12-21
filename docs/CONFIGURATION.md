@@ -13,6 +13,7 @@
   - [Hiero Block Streams](#hiero-block-streams)
   - [Storage Configuration](#storage-configuration)
   - [Multiple Pipelines](#multiple-pipelines)
+  - [Logging](#logging)
 - [Best Practices](#best-practices)
   - [Performance Tuning](#performance-tuning)
   - [Resource Management](#resource-management)
@@ -539,6 +540,48 @@ pipelines:
     # ... configuration preserved
 ```
 
+### Logging
+The top-level `log` block sets where log events go and how they look (`logx.LoggingConfig`, `pkg/logx/logger.go`).
+
+```yaml
+log:
+  level: info              # trace, debug, info, warn, error (default: Info)
+  consoleLogging: true     # write to stdout (default: true)
+  consoleFormat: text      # text or json (default: text)
+  fileLogging: false       # also write to a rotating file (default: false)
+  directory: /app/logs     # the log file's directory
+  fileName: cheetah.log    # the log file's name
+  maxSize: 100             # MB before the file is rotated (default: 100)
+  maxBackups: 10           # rotated files to keep (default: 0, keep all)
+  maxAge: 30               # days to keep rotated files (default: 0, keep all)
+  compress: false          # gzip rotated files (default: false)
+```
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `level` | string | `Info` | The lowest level logged; not case-sensitive. |
+| `consoleLogging` | boolean | `true` | Write log events to stdout. `false` writes nothing to stdout. |
+| `consoleFormat` | string | `text` | `text`: colored, human-readable lines. `json`: one JSON event per line, the same fields as the log file. Not case-sensitive; any other value fails validation. |
+| `fileLogging` | boolean | `false` | Also write JSON lines to a file rotated by size (lumberjack). |
+| `directory`, `fileName` | string | none | The log file is `<directory>/<fileName>`. With neither set, lumberjack writes `cheetah-lumberjack.log` in the system temp directory. |
+| `maxSize`, `maxBackups`, `maxAge`, `compress` | | `100`, `0`, `0`, `false` | Rotation: size in MB, files kept, days kept (`0` keeps all), and gzip of rotated files. |
+
+In a container, where only stdout is collected, use `consoleFormat: json` so a log collector can filter on `level`,
+`pipeline`, `marker`, `file` and the other fields:
+
+```yaml
+log:
+  level: info
+  consoleFormat: json
+```
+
+```json
+{"level":"info","pid":1,"pipeline":"record-streams","time":"2026-12-21T12:00:00Z","message":"Pipeline started"}
+```
+
+With `consoleLogging: false` and `fileLogging: false`, Cheetah logs nothing. Leaving `consoleLogging` and
+`consoleFormat` out keeps the console on, as text.
+
 ## Best Practices
 
 ### Performance Tuning
@@ -646,10 +689,10 @@ Changes to the configuration file are automatically detected and applied without
 ✅ Storage configuration (buckets, paths, credentials)  
 ✅ Processor settings (max processors, matchers, `conversion`, each target's `converters` and `keyLayout`)  
 ✅ Scanner patterns and directories  
+✅ Log settings (`log`), re-applied after the pipelines stop (`cmd/cheetah/commands/upload.go`)  
 
 ### What Requires Restart?
 - Command-line flags
-- Log configuration
 - Profiling settings
 
 ## Validation
@@ -685,6 +728,10 @@ yamllint config.yaml
 - Search the logs for `Key layout failed, marker not uploaded`; the `file` field names the file that isn't a block
 - Check the matcher patterns are only `[.blk.gz]` and the target lists `gzipToZstd`
 - See [Hiero Block Streams](#hiero-block-streams)
+
+### Logs Missing or Not JSON
+- Nothing on stdout: check `log.consoleLogging` is not `false`
+- Colored text instead of JSON on stdout: set `log.consoleFormat: json` (see [Logging](#logging))
 
 ### Storage Upload Failures
 - Verify credentials are correct

@@ -1,5 +1,7 @@
 log:
   level: debug
+  consoleLogging: true
+  consoleFormat: text # json for a log collector reading stdout
   fileLogging: false
   directory: /app/logs
   fileName: cheetah.log

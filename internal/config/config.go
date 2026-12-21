@@ -316,6 +316,7 @@ func Initialize(path string) (*Config, error) {
 		Log: &logx.LoggingConfig{
 			Level:          "Info",
 			ConsoleLogging: true,
+			ConsoleFormat:  logx.ConsoleFormatText,
 			FileLogging:    false,
 		},
 		Pipelines: []*PipelineConfig{},
@@ -370,8 +371,12 @@ func Initialize(path string) (*Config, error) {
 }
 
 // Validate checks the configuration for any invalid values and returns an error if any issues are found.
-// Pipeline names are checked first (ValidatePipelineNames), for every pipeline, enabled or not.
+// The log block is checked first (ValidateLogConfig), then pipeline names (ValidatePipelineNames), for every pipeline,
+// enabled or not.
 func Validate(cfg *Config) error {
+	if err := ValidateLogConfig(cfg.Log); err != nil {
+		return err
+	}
 	if err := ValidatePipelineNames(cfg.Pipelines); err != nil {
 		return err
 	}
