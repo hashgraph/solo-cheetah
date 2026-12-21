@@ -1,3 +1,5 @@
 # Vendored dependencies are committed exactly as `go mod vendor` writes them and checked by `task vendor:check`.
-# Collapse them in pull request diffs and leave them out of the language statistics.
-vendor/** linguist-generated=true
+# -text stores every file byte for byte (no line-ending conversion, whatever core.autocrlf is), so a checkout matches
+# what `go mod vendor` writes on any machine. linguist-generated collapses them in pull request diffs and leaves them
+# out of the language statistics.
+vendor/** -text linguist-generated=true

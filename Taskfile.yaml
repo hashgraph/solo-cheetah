@@ -52,6 +52,14 @@ tasks:
           echo "${CHANGED}" | head -50
           exit 1
         fi
+      # A .gitignore shipped inside a vendored module applies under vendor/ and could hide a file go mod vendor wrote.
+      - |
+        IGNORED="$(git ls-files --others --ignored --exclude-standard -- vendor | grep -v '/\.DS_Store$' || true)"
+        if [[ -n "${IGNORED}" ]]; then
+          echo "These vendored files are ignored by a .gitignore and would not be committed:"
+          echo "${IGNORED}" | head -50
+          exit 1
+        fi
 
   lint:
     desc: "Format Go source files"
