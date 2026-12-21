@@ -276,8 +276,9 @@ Invariants and decisions:
   file can't be picked up by a file matcher. Validation rejects a `stagingDir` inside `scanner.directory`.
   Each converter in each processor owns its subdirectory, so the processor can safely delete stale `cheetah-*` files
   there when it starts. The processor part is the sanitized processor id plus 8 hex characters of the raw id's
-  SHA-256 (`stagingSubdir`), so pipelines whose names sanitize alike (`a:b`, `a@b`) don't share one. Two pipelines
-  with the same name still would; pipeline names are not validated yet (#164).
+  SHA-256 (`stagingSubdir`), so ids that sanitize alike (`a:b`, `a@b`) don't share one. Validation already makes
+  pipeline names unique and limited to `[A-Za-z0-9._-]` (`ValidatePipelineNames`); the sanitizing and the hash are
+  defense in depth.
 - **The original is never treated as staged.** If a converter returns the original path as `Src`, it is not deleted
   with the staged files; `Origin` is always the original, whatever the converter returns.
 - **Typed options in `internal/config`.** Each converter's options are a typed struct under `ConversionConfig`, so

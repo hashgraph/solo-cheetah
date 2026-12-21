@@ -617,7 +617,8 @@ func NewProcessor(id string, targets []Target, pc *config.ProcessorConfig) (core
 //
 // Characters outside [A-Za-z0-9._-] become '_', so a pipeline name can't escape the staging directory. Sanitizing alone
 // would map distinct ids to one name ("processor-0-a:b" and "processor-0-a@b" both become "processor-0-a_b"); the hash
-// of the raw id keeps them apart. Two pipelines with the same name still share a directory (#164 validates names).
+// of the raw id keeps them apart. Config validation already makes pipeline names unique and limited to [A-Za-z0-9._-]
+// (config.ValidatePipelineNames); both steps are defense in depth.
 func stagingSubdir(id string) string {
 	sum := sha256.Sum256([]byte(id))
 	return sanitizeDirName(id) + "-" + hex.EncodeToString(sum[:4])

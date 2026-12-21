@@ -66,10 +66,10 @@ A pipeline defines a complete data flow from scanning to storage.
 
 ```yaml
 pipelines:
-  - name: string              # Pipeline identifier (required)
-    enabled: boolean          # Enable/disable pipeline (default: true)
+  - name: string              # Pipeline identifier (required, unique; see the naming rule below)
+    enabled: boolean          # Enable/disable pipeline (default: false)
     description: string       # Human-readable description
-    stop_on_error: boolean    # Stop pipeline on first error (default: false)
+    stopOnError: boolean      # Stop pipeline on first error (default: false)
     scanner:                  # File scanning configuration
       # ... see Scanner section
     processor:                # File processing configuration
@@ -77,10 +77,24 @@ pipelines:
 ```
 
 #### Pipeline Properties
-- **name**: Unique identifier for the pipeline (used in logs)
-- **enabled**: Set to `false` to disable without removing configuration
+- **name**: Unique identifier for the pipeline. It is used in component IDs (`scanner-<name>`,
+  `processor-<n>-<name>`, `s3-<n>-<name>`, ...), in log fields, and in the processor's staging directory, so it must
+  be safe as a path segment:
+  - Required and at most 63 characters.
+  - Matches `^[A-Za-z0-9][A-Za-z0-9._-]*$`: ASCII letters, digits, `.`, `_` and `-` only, starting with a letter or a
+    digit. No `/`, spaces, `:`, `@` or other punctuation; no leading `.`, `-` or `_`.
+  - Must not contain `..`.
+  - Unique across all pipelines in the file, enabled and disabled alike, so enabling a pipeline later cannot introduce
+    a collision. The comparison is case-sensitive: `uploader` and `Uploader` are different names.
+
+  Valid: `record-stream-uploader`, `mainnet.node_1`, `Logs2S3`. Invalid: `mainnet/node 1`, `a:b`, `.hidden`,
+  `-flag`, `a..b`. A config with an invalid name fails to load with an error naming the pipeline, for example
+  `pipeline[1].name "a:b": pipeline name may only contain letters, digits, '.', '_' and '-'`. The same check runs on
+  hot reload: an invalid name is rejected and the running configuration is kept.
+- **enabled**: Set to `true` to run the pipeline; set to `false` (the default) to disable it without removing its
+  configuration
 - **description**: Helps document pipeline purpose
-- **stop_on_error**: If `true`, pipeline stops on first error; if `false`, continues processing
+- **stopOnError**: If `true`, pipeline stops on first error; if `false`, continues processing
 
 ### Scanner Configuration
 Scans directories for files matching patterns.
@@ -453,7 +467,7 @@ pipelines:
 - Use `enabled: false` to disable pipelines without losing configuration
 
 ### Error Handling
-- Set `stop_on_error: false` for production reliability
+- Set `stopOnError: false` for production reliability
 - Enable retries for transient failures
 - Monitor logs for error patterns
 
