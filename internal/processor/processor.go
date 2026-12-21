@@ -27,22 +27,23 @@ const DefaultMarkerFileCheckInterval = time.Millisecond * 100
 const DefaultMarkerFileCheckMaxAttempts = 3
 const DefaultMarkerFileCheckMinSize = 0 // default minimum size for marker files to be considered ready
 
-// Target is a storage backend a processor uploads to, with the conversions it wants applied first.
+// Target is a storage backend a processor uploads to, with the converters it wants applied first.
 type Target struct {
 	// Storage is the backend to upload to.
 	Storage core.Storage
-	// GzipToZstd uploads every matched ".gz" file to this target as "<name>.zstd", re-compressed with zstd.
-	GzipToZstd bool
+	// Converters lists the IDs of registered converters (RegisterConverter) applied to this target's files. Each file
+	// is converted by the first one that matches it, and uploaded as found if none does. Empty: no conversion.
+	Converters []string
 }
 
 type processor struct {
 	id                 string
 	targets            []Target
 	fileMatcherConfigs []config.FileMatcherConfig
-	flushDelay         time.Duration     // delay before uploading files to allow flushing data files
-	backoffDelay       time.Duration     // delay before processing the next marker file after an error
-	markerCheckConfig  markerCheckConfig // configuration for marker file checks
-	converter          *converter        // gzip-to-zstd converter; nil unless a target sets GzipToZstd
+	flushDelay         time.Duration        // delay before uploading files to allow flushing data files
+	backoffDelay       time.Duration        // delay before processing the next marker file after an error
+	markerCheckConfig  markerCheckConfig    // configuration for marker file checks
+	converters         map[string]Converter // by ID; one per converter any target lists, shared by those targets
 }
 
 // markerCheckConfig holds the configuration for checking marker files before processing them.
@@ -66,10 +67,8 @@ func (p *processor) Close() error {
 			firstErr = err
 		}
 	}
-	if p.converter != nil {
-		if err := p.converter.Close(); err != nil && firstErr == nil {
-			firstErr = err
-		}
+	if err := closeConverters(p.converters); err != nil && firstErr == nil {
+		firstErr = err
 	}
 	return firstErr
 }
@@ -262,23 +261,13 @@ func (p *processor) upload(ctx context.Context, markers <-chan core.ScannerResul
 					Str("candidates", fmt.Sprintf("%v", candidates)).
 					Msg("Processor processing marker file")
 
-				// Convert once per marker, before any upload starts, for the targets that want it.
-				asFound := make([]core.UploadCandidate, 0, len(candidates))
-				for _, c := range candidates {
-					asFound = append(asFound, core.NewUploadCandidate(c))
-				}
-				var converted []core.UploadCandidate
-				var staged []string
-				if p.converter != nil {
-					converted, staged, err = p.converter.convertCandidates(ctx, candidates)
-					if err != nil {
-						pr.Error = fmt.Errorf("failed to convert files for marker %s: %w", marker.Path, err)
-						p.logConversionFailure(marker, err)
-					}
-				}
-
-				if pr.Error == nil {
-					p.uploadToTargets(ctx, marker, asFound, converted, &pr)
+				// Convert before any upload starts, once per file and converter, for the targets that want it.
+				perTarget, staged, err := p.candidatesForTargets(ctx, candidates)
+				if err != nil {
+					pr.Error = fmt.Errorf("failed to convert files for marker %s: %w", marker.Path, err)
+					p.logConversionFailure(marker, err)
+				} else {
+					p.uploadToTargets(ctx, marker, perTarget, &pr)
 				}
 
 				// Every upload has finished (or failed): the staged copies are no longer needed.
@@ -437,24 +426,21 @@ func (p *processor) logConversionFailure(marker core.ScannerResult, err error) {
 		Err(err)
 	var convErr *conversionError
 	if errors.As(err, &convErr) {
-		event = event.Str("file", convErr.Src)
+		event = event.Str("converter", convErr.Converter).Str("file", convErr.Src)
 	}
 	event.Msg(ConversionFailedMessage)
 }
 
 // uploadToTargets uploads a marker's files to every target in parallel, waits for all of them, and records each
-// target's result in pr, keeping the first error. A target that sets GzipToZstd receives the converted candidates;
-// the others receive the files as found.
-func (p *processor) uploadToTargets(ctx context.Context, marker core.ScannerResult, asFound []core.UploadCandidate,
-	converted []core.UploadCandidate, pr *core.ProcessorResult) {
+// target's result in pr, keeping the first error. perTarget holds each target's candidates, in the order of
+// p.targets (candidatesForTargets).
+func (p *processor) uploadToTargets(ctx context.Context, marker core.ScannerResult,
+	perTarget [][]core.UploadCandidate, pr *core.ProcessorResult) {
 	stored := make(chan core.StorageResult) // shared channel to receive storage results, closed after all storages are done
 
 	var wg sync.WaitGroup
-	for _, target := range p.targets {
-		candidates := asFound
-		if target.GzipToZstd {
-			candidates = converted
-		}
+	for i, target := range p.targets {
+		candidates := perTarget[i]
 
 		wg.Add(1)
 		go func(s core.Storage, candidates []core.UploadCandidate) {
@@ -547,17 +533,17 @@ func (p *processor) prepareRemovalCandidates(resp core.ProcessorResult) []string
 //   - Backoff delay: Time to wait before processing next marker after an error
 //   - Marker check configuration: How to verify marker files are ready for processing
 //   - File matchers: Rules for finding files related to each marker
-//   - Conversion: When a target sets GzipToZstd, a converter staging files in
-//     <conversion.stagingDir>/<id>, at conversion.zstdLevel
+//   - Converters: One per converter ID any target lists, created from its registered factory and staging files in
+//     <conversion.stagingDir>/<stagingSubdir(id)>/<converter ID>
 //
 // Parameters:
 //   - id: Unique identifier for this processor instance (used for logging and the staging subdirectory)
-//   - targets: Storage backends where files will be uploaded, with the conversions each wants
+//   - targets: Storage backends where files will be uploaded, with the converters each wants
 //   - pc: Processor configuration containing delays, matchers, marker check and conversion settings
 //
 // Returns:
 //   - core.Processor: Initialized processor ready to process marker files
-//   - error: Any error encountered during initialization (e.g., invalid duration format)
+//   - error: Any error encountered during initialization (e.g., invalid duration format, unknown converter)
 //
 // Configuration Defaults:
 //   - flushDelay: DefaultDelayBeforeUpload (150ms) if not specified
@@ -568,7 +554,8 @@ func (p *processor) prepareRemovalCandidates(resp core.ProcessorResult) []string
 //
 // Example:
 //
-//	processor, err := NewProcessor("processor-1", []Target{{Storage: blobStorage, GzipToZstd: true}}, processorConfig)
+//	targets := []Target{{Storage: blobStorage, Converters: []string{config.ConverterGzipToZstd}}}
+//	processor, err := NewProcessor("processor-1", targets, processorConfig)
 //	if err != nil {
 //	    return err
 //	}
@@ -612,35 +599,16 @@ func NewProcessor(id string, targets []Target, pc *config.ProcessorConfig) (core
 		return nil, err
 	}
 
-	if needsGzipToZstd(targets) {
-		stagingDir := config.DefaultStagingDir()
-		level := config.DefaultZstdLevel
-		if pc.Conversion != nil {
-			if pc.Conversion.StagingDir != "" {
-				stagingDir = pc.Conversion.StagingDir
-			}
-			if pc.Conversion.ZstdLevel != "" {
-				level = pc.Conversion.ZstdLevel
-			}
-		}
-
-		p.converter, err = newConverter(filepath.Join(stagingDir, stagingSubdir(id)), level)
-		if err != nil {
-			return nil, fmt.Errorf("failed to create gzip-to-zstd converter: %w", err)
-		}
+	stagingDir := config.DefaultStagingDir()
+	if pc.Conversion != nil && pc.Conversion.StagingDir != "" {
+		stagingDir = pc.Conversion.StagingDir
+	}
+	p.converters, err = newConverters(targets, filepath.Join(stagingDir, stagingSubdir(id)), pc.Conversion)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create converters: %w", err)
 	}
 
 	return p, nil
-}
-
-// needsGzipToZstd reports whether any target wants gzip files converted to zstd.
-func needsGzipToZstd(targets []Target) bool {
-	for _, t := range targets {
-		if t.GzipToZstd {
-			return true
-		}
-	}
-	return false
 }
 
 // stagingSubdir returns the processor's own directory name under the staging directory: the sanitized id, a '-', and

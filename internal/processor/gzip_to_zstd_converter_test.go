@@ -58,18 +58,27 @@ func readZstd(t *testing.T, path string) []byte {
 // stagedFiles lists the staged files in dir.
 func stagedFiles(t *testing.T, dir string) []string {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join(dir, stagedFilePattern))
+	files, err := filepath.Glob(filepath.Join(dir, stagedFilePrefix+"*"))
 	require.NoError(t, err)
 	return files
 }
 
-func newTestConverter(t *testing.T, level string) (*converter, string) {
+// gzipToZstdConfig returns conversion settings for the gzipToZstd converter at level.
+func gzipToZstdConfig(stagingDir, level string) *config.ConversionConfig {
+	return &config.ConversionConfig{StagingDir: stagingDir, GzipToZstd: &config.GzipToZstdConfig{Level: level}}
+}
+
+// gzipToZstdOnly lists the gzipToZstd converter, for Target.Converters.
+var gzipToZstdOnly = []string{config.ConverterGzipToZstd}
+
+func newTestConverter(t *testing.T, level string) (*gzipToZstdConverter, string) {
 	t.Helper()
 	dir := filepath.Join(t.TempDir(), "staging")
-	c, err := newConverter(dir, level)
+	require.NoError(t, prepareStagingDir(dir))
+	c, err := newGzipToZstdConverter(dir, gzipToZstdConfig("", level))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = c.Close() })
-	return c, dir
+	return c.(*gzipToZstdConverter), dir
 }
 
 func TestConverter_GzipToZstd_RoundTrip(t *testing.T) {
@@ -153,46 +162,73 @@ func TestConverter_GzipToZstd_Errors(t *testing.T) {
 	}
 }
 
-func TestNewConverter(t *testing.T) {
-	t.Run("removes stale staged files only", func(t *testing.T) {
-		dir := t.TempDir()
-		stale := filepath.Join(dir, "cheetah-123.zstd")
-		unrelated := filepath.Join(dir, "keep.txt")
-		require.NoError(t, os.WriteFile(stale, []byte("x"), 0o600))
-		require.NoError(t, os.WriteFile(unrelated, []byte("x"), 0o600))
+func TestNewGzipToZstdConverter(t *testing.T) {
+	t.Run("is registered", func(t *testing.T) {
+		assert.Contains(t, RegisteredConverters(), config.ConverterGzipToZstd)
+	})
 
-		c, err := newConverter(dir, "default")
+	t.Run("default level without options", func(t *testing.T) {
+		c, err := newGzipToZstdConverter(t.TempDir(), &config.ConversionConfig{})
 		require.NoError(t, err)
-		require.NoError(t, c.Close())
-
-		assert.NoFileExists(t, stale)
-		assert.FileExists(t, unrelated)
+		defer func() { _ = c.Close() }()
+		assert.Equal(t, config.ConverterGzipToZstd, c.ID())
+		assert.Equal(t, "default", c.(*gzipToZstdConverter).level.String())
 	})
 
 	t.Run("invalid level", func(t *testing.T) {
-		_, err := newConverter(t.TempDir(), "max")
+		_, err := newGzipToZstdConverter(t.TempDir(), gzipToZstdConfig("", "max"))
 		assert.ErrorContains(t, err, `invalid zstd level "max"`)
-	})
-
-	t.Run("staging directory cannot be created", func(t *testing.T) {
-		file := filepath.Join(t.TempDir(), "file")
-		require.NoError(t, os.WriteFile(file, []byte("x"), 0o600))
-		_, err := newConverter(filepath.Join(file, "staging"), "default")
-		assert.ErrorContains(t, err, "create staging directory")
 	})
 }
 
-func TestConverter_ConvertCandidates(t *testing.T) {
+func TestGzipToZstdConverter_Convert(t *testing.T) {
 	root := t.TempDir()
 	gz := filepath.Join(root, "sub", "2026-12-17T00_00_00Z.rcd.gz")
 	sig := filepath.Join(root, "sub", "2026-12-17T00_00_00Z.rcd_sig")
 	writeGzip(t, gz, streamContent)
 	require.NoError(t, os.WriteFile(sig, []byte("sig"), 0o600))
 
-	t.Run("converts gzip files and passes the rest through", func(t *testing.T) {
-		c, dir := newTestConverter(t, "default")
-		candidates, staged, err := c.convertCandidates(context.Background(), []string{sig, gz})
+	c, dir := newTestConverter(t, "default")
+	assert.True(t, c.Matches(gz))
+	assert.False(t, c.Matches(sig))
+	assert.False(t, c.Matches(filepath.Join(root, "x.GZ")), "the match is case-sensitive")
+
+	candidate, err := c.Convert(context.Background(), gz)
+	require.NoError(t, err)
+	assert.Equal(t, dir, filepath.Dir(candidate.Src))
+	assert.Equal(t, filepath.Join(root, "sub", "2026-12-17T00_00_00Z.rcd.zstd"), candidate.Name)
+	assert.Empty(t, candidate.Origin, "the processor sets Origin")
+	assert.Equal(t, streamContent, readZstd(t, candidate.Src))
+
+	bad := filepath.Join(root, "bad.rcd.gz")
+	require.NoError(t, os.WriteFile(bad, []byte("not gzip"), 0o600))
+	_, err = c.Convert(context.Background(), bad)
+	assert.ErrorContains(t, err, "read gzip header")
+}
+
+func TestProcessor_CandidatesForTargets_GzipToZstd(t *testing.T) {
+	root := t.TempDir()
+	gz := filepath.Join(root, "sub", "2026-12-17T00_00_00Z.rcd.gz")
+	sig := filepath.Join(root, "sub", "2026-12-17T00_00_00Z.rcd_sig")
+	writeGzip(t, gz, streamContent)
+	require.NoError(t, os.WriteFile(sig, []byte("sig"), 0o600))
+
+	newP := func(t *testing.T) (*processor, string) {
+		t.Helper()
+		stagingDir := t.TempDir()
+		p, err := NewProcessor("processor-0-test", []Target{{Storage: &mockStorage{}, Converters: gzipToZstdOnly}},
+			conversionProcessorConfig(stagingDir))
 		require.NoError(t, err)
+		t.Cleanup(func() { _ = p.Close() })
+		return p.(*processor), filepath.Join(stagingDir, stagingSubdir("processor-0-test"), config.ConverterGzipToZstd)
+	}
+
+	t.Run("converts gzip files and passes the rest through", func(t *testing.T) {
+		p, dir := newP(t)
+		perTarget, staged, err := p.candidatesForTargets(context.Background(), []string{sig, gz})
+		require.NoError(t, err)
+		require.Len(t, perTarget, 1)
+		candidates := perTarget[0]
 		require.Len(t, candidates, 2)
 		require.Len(t, staged, 1)
 
@@ -204,11 +240,11 @@ func TestConverter_ConvertCandidates(t *testing.T) {
 	})
 
 	t.Run("a failure removes files already staged", func(t *testing.T) {
-		c, dir := newTestConverter(t, "default")
+		p, dir := newP(t)
 		bad := filepath.Join(root, "bad.rcd.gz")
 		require.NoError(t, os.WriteFile(bad, []byte("not gzip"), 0o600))
 
-		_, _, err := c.convertCandidates(context.Background(), []string{gz, bad})
+		_, _, err := p.candidatesForTargets(context.Background(), []string{gz, bad})
 		require.Error(t, err)
 		assert.Empty(t, stagedFiles(t, dir))
 	})
@@ -299,7 +335,7 @@ func conversionProcessorConfig(stagingDir string) *config.ProcessorConfig {
 		FileMatcherConfigs: []config.FileMatcherConfig{
 			{MatcherType: matcher.FileMatcherBasic, Patterns: []string{".rcd_sig", ".rcd.gz"}},
 		},
-		Conversion: &config.ConversionConfig{StagingDir: stagingDir, ZstdLevel: "default"},
+		Conversion: gzipToZstdConfig(stagingDir, "default"),
 	}
 }
 
@@ -312,7 +348,7 @@ func TestProcess_Upload_GzipToZstd(t *testing.T) {
 
 	p, err := NewProcessor("processor-0-test", []Target{
 		{Storage: plain},
-		{Storage: converting, GzipToZstd: true},
+		{Storage: converting, Converters: gzipToZstdOnly},
 	}, conversionProcessorConfig(stagingDir))
 	require.NoError(t, err)
 	defer func() { _ = p.Close() }()
@@ -330,7 +366,7 @@ func TestProcess_Upload_GzipToZstd(t *testing.T) {
 
 	require.Len(t, plain.got, 1)
 	assert.ElementsMatch(t, []core.UploadCandidate{core.NewUploadCandidate(marker), core.NewUploadCandidate(gz)},
-		plain.got[0], "a target without gzipToZstd gets the files as found")
+		plain.got[0], "a target without converters gets the files as found")
 
 	require.Len(t, converting.got, 1)
 	var zst core.UploadCandidate
@@ -342,7 +378,8 @@ func TestProcess_Upload_GzipToZstd(t *testing.T) {
 		}
 	}
 	assert.Equal(t, strings.TrimSuffix(gz, ".gz")+".zstd", zst.Name)
-	assert.Equal(t, filepath.Join(stagingDir, stagingSubdir("processor-0-test")), filepath.Dir(zst.Src))
+	assert.Equal(t, filepath.Join(stagingDir, stagingSubdir("processor-0-test"), config.ConverterGzipToZstd),
+		filepath.Dir(zst.Src))
 
 	assert.NoFileExists(t, zst.Src, "staged files are removed once uploads finish")
 	assert.Equal(t, []string{gz, marker}, p.(*processor).prepareRemovalCandidates(results[0]),
@@ -354,7 +391,7 @@ func TestProcess_Upload_GzipToZstd_ConversionFailure(t *testing.T) {
 	stagingDir := t.TempDir()
 	converting := &recordingStorage{mockStorage: mockStorage{id: "converting", storageType: "Blob"}}
 
-	p, err := NewProcessor("processor-0-test", []Target{{Storage: converting, GzipToZstd: true}},
+	p, err := NewProcessor("processor-0-test", []Target{{Storage: converting, Converters: gzipToZstdOnly}},
 		conversionProcessorConfig(stagingDir))
 	require.NoError(t, err)
 	defer func() { _ = p.Close() }()
@@ -374,26 +411,31 @@ func TestProcess_Upload_GzipToZstd_ConversionFailure(t *testing.T) {
 
 func TestNewProcessor_Conversion(t *testing.T) {
 	t.Run("no converter unless a target asks", func(t *testing.T) {
-		p, err := NewProcessor("p", []Target{{Storage: &mockStorage{}}}, conversionProcessorConfig(t.TempDir()))
+		stagingDir := t.TempDir()
+		p, err := NewProcessor("p", []Target{{Storage: &mockStorage{}}}, conversionProcessorConfig(stagingDir))
 		require.NoError(t, err)
-		assert.Nil(t, p.(*processor).converter)
+		assert.Empty(t, p.(*processor).converters)
+		entries, err := os.ReadDir(stagingDir)
+		require.NoError(t, err)
+		assert.Empty(t, entries, "no staging directory is created")
 	})
 
 	t.Run("defaults when the conversion block is missing", func(t *testing.T) {
 		t.Setenv("TMPDIR", t.TempDir())
 		pc := conversionProcessorConfig("")
 		pc.Conversion = nil
-		p, err := NewProcessor("p", []Target{{Storage: &mockStorage{}, GzipToZstd: true}}, pc)
+		p, err := NewProcessor("p", []Target{{Storage: &mockStorage{}, Converters: gzipToZstdOnly}}, pc)
 		require.NoError(t, err)
 		defer func() { _ = p.Close() }()
-		assert.Equal(t, filepath.Join(config.DefaultStagingDir(), stagingSubdir("p")), p.(*processor).converter.dir)
+		c := p.(*processor).converters[config.ConverterGzipToZstd].(*gzipToZstdConverter)
+		assert.Equal(t, filepath.Join(config.DefaultStagingDir(), stagingSubdir("p"), config.ConverterGzipToZstd), c.dir)
 	})
 
 	t.Run("invalid level", func(t *testing.T) {
 		pc := conversionProcessorConfig(t.TempDir())
-		pc.Conversion.ZstdLevel = "max"
-		_, err := NewProcessor("p", []Target{{Storage: &mockStorage{}, GzipToZstd: true}}, pc)
-		assert.ErrorContains(t, err, "failed to create gzip-to-zstd converter")
+		pc.Conversion.GzipToZstd.Level = "max"
+		_, err := NewProcessor("p", []Target{{Storage: &mockStorage{}, Converters: gzipToZstdOnly}}, pc)
+		assert.ErrorContains(t, err, `failed to create converters: create converter gzipToZstd: invalid zstd level "max"`)
 	})
 }
 
@@ -408,7 +450,7 @@ func TestIntegration_GzipToZstd_LocalDir(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, localDir.Initialize(context.Background(), 1))
 
-	p, err := NewProcessor("processor-0-test", []Target{{Storage: localDir, GzipToZstd: true}},
+	p, err := NewProcessor("processor-0-test", []Target{{Storage: localDir, Converters: gzipToZstdOnly}},
 		conversionProcessorConfig(t.TempDir()))
 	require.NoError(t, err)
 	defer func() { _ = p.Close() }()
@@ -486,7 +528,7 @@ func TestProcessor_LogConversionFailure(t *testing.T) {
 	t.Run("a failed file is logged at error with its path", func(t *testing.T) {
 		logs := captureLogs(t)
 		err := fmt.Errorf("failed to convert files for marker: %w",
-			&conversionError{Src: "/streams/x.rcd.gz", Err: errors.New("gzip: invalid header")})
+			&conversionError{Converter: "gzipToZstd", Src: "/streams/x.rcd.gz", Err: errors.New("gzip: invalid header")})
 
 		p.logConversionFailure(marker, err)
 
@@ -494,6 +536,7 @@ func TestProcessor_LogConversionFailure(t *testing.T) {
 		require.NotNil(t, event)
 		assert.Equal(t, "error", event["level"])
 		assert.Equal(t, "/streams/x.rcd.gz", event["file"])
+		assert.Equal(t, "gzipToZstd", event["converter"])
 		assert.Equal(t, "/streams/x.rcd_sig", event["marker"])
 		assert.Equal(t, "trace-1", event["trace_id"])
 	})
@@ -511,15 +554,19 @@ func TestProcessor_LogConversionFailure(t *testing.T) {
 	})
 }
 
-func TestConverter_ConvertCandidates_ReportsFailingFile(t *testing.T) {
-	c, _ := newTestConverter(t, "default")
+func TestProcessor_CandidatesForTargets_ReportsFailingFile(t *testing.T) {
+	p, err := NewProcessor("processor-0-test", []Target{{Storage: &mockStorage{}, Converters: gzipToZstdOnly}},
+		conversionProcessorConfig(t.TempDir()))
+	require.NoError(t, err)
+	defer func() { _ = p.Close() }()
 	bad := filepath.Join(t.TempDir(), "bad.rcd.gz")
 	require.NoError(t, os.WriteFile(bad, []byte("not gzip"), 0o600))
 
-	_, _, err := c.convertCandidates(context.Background(), []string{bad})
+	_, _, err = p.(*processor).candidatesForTargets(context.Background(), []string{bad})
 
 	var convErr *conversionError
 	require.ErrorAs(t, err, &convErr)
 	assert.Equal(t, bad, convErr.Src)
-	assert.ErrorContains(t, err, "read gzip header")
+	assert.Equal(t, config.ConverterGzipToZstd, convErr.Converter)
+	assert.ErrorContains(t, err, "converter gzipToZstd: read gzip header")
 }

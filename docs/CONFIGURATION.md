@@ -206,35 +206,42 @@ This will find both the basic files AND the sequential sidecar files.
 ### Gzip to Zstd Conversion
 
 A storage target can receive gzip files re-compressed as zstd. Conversion is **disabled by default** and is turned on
-per target, so one pipeline can send `.rcd.gz` to one target and `.rcd.zstd` to another.
+per target by listing a converter in the target's `converters`, so one pipeline can send `.rcd.gz` to one target and
+`.rcd.zstd` to another. `gzipToZstd` is the only converter today.
 
 ```yaml
 processor:
-  conversion:                          # Used only when a target sets gzipToZstd
+  conversion:                          # Used only when a target lists a converter
     stagingDir: /var/lib/cheetah/staging   # Default: cheetah-staging under $TMPDIR (or /tmp)
-    zstdLevel: default                 # fastest | default | better | best (default: default)
+    gzipToZstd:                        # Options of the gzipToZstd converter
+      level: default                   # fastest | default | better | best (default: default)
   storage:
     blob:
       enabled: true
       url: BLOB_URL
-      gzipToZstd: true                 # This target receives .zstd
+      converters: [gzipToZstd]         # This target receives .zstd
     localDir:
       enabled: true
-      path: /backup/recordStreams
-      gzipToZstd: false                # This target receives the original .gz (the default)
+      path: /backup/recordStreams      # No converters (the default): this target receives the original .gz
 ```
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `storage.<target>.gzipToZstd` | bool | `false` | On `s3`, `gcs`, `blob` or `localDir`. The target receives each matched `.gz` file as `<name>.zstd`, e.g. `2026-12-17T00_00_00Z.rcd.gz` is stored as `2026-12-17T00_00_00Z.rcd.zstd`. |
-| `conversion.stagingDir` | string | `$TMPDIR/cheetah-staging` | Where converted files are written before upload. Must be **outside** `scanner.directory`. Each processor uses its own subdirectory, `<stagingDir>/processor-<n>-<pipeline>-<hash>`: the name with characters outside `[A-Za-z0-9._-]` replaced by `_`, plus 8 hex characters of its SHA-256. |
-| `conversion.zstdLevel` | string | `default` | zstd encoder level: `fastest`, `default`, `better` or `best` (case-insensitive). |
+| `storage.<target>.converters` | list of strings | `[]` | On `s3`, `gcs`, `blob` or `localDir`. The IDs of the converters applied to files before they are uploaded to this target. Each file is converted by the first converter in the list that matches it, and uploaded as found if none does. Converters don't chain. An unknown ID, or one listed twice, fails validation, even on a disabled target. |
+| `conversion.stagingDir` | string | `$TMPDIR/cheetah-staging` | Where converted files are written before upload. Must be **outside** `scanner.directory`. Each converter in each processor uses its own subdirectory, `<stagingDir>/processor-<n>-<pipeline>-<hash>/<converter>`: the processor's name with characters outside `[A-Za-z0-9._-]` replaced by `_`, plus 8 hex characters of its SHA-256, then the converter ID. |
+| `conversion.gzipToZstd.level` | string | `default` | zstd encoder level: `fastest`, `default`, `better` or `best` (case-insensitive). |
+
+Converters:
+
+| ID | Converts | Stored as | Options |
+|----|----------|-----------|---------|
+| `gzipToZstd` | Each file whose name ends in `.gz` (case-sensitive) | `<name>.zstd`, e.g. `2026-12-17T00_00_00Z.rcd.gz` is stored as `2026-12-17T00_00_00Z.rcd.zstd` | `conversion.gzipToZstd` |
 
 How it works:
 
-- Only files whose name ends in `.gz` (case-sensitive) are converted. Marker files and other matched files (e.g.
-  `.rcd_sig`) go to every target unchanged.
-- Each `.gz` file is converted once per marker, before any upload starts, however many targets use it.
+- A file no converter matches goes to the target unchanged: marker files and other matched files (e.g. `.rcd_sig`)
+  reach every target as found.
+- Each file is converted once per marker and converter, before any upload starts, however many targets use it.
 - The source `.gz` file is never modified. After every target has uploaded successfully, it is removed along with the
   marker, as without conversion. The staged `.zstd` copies are deleted once the uploads finish, whether they succeeded
   or not.
@@ -243,7 +250,8 @@ How it works:
   file is skipped. See [Alerting on Conversion Failures](#alerting-on-conversion-failures).
 - Size the staging directory for `maxProcessors` × the largest marker's converted files. Staged files left by a crash
   are removed when the processor next starts.
-- The conversion keys are validated only when an enabled target sets `gzipToZstd`.
+- `conversion.stagingDir` is validated only when an enabled target lists a converter, and a converter's options
+  (`conversion.<id>`) only when an enabled target lists that converter.
 - Converted bytes are reproducible only within one version of the compression library
   (`github.com/klauspost/compress`). After it is upgraded, a marker still being retried is re-uploaded rather than
   skipped by the blob backend's MD5 check. The object is overwritten with the same decompressed content.
@@ -257,7 +265,8 @@ file"), so it blocks its marker until someone repairs or removes it. Each failur
 Failed to convert file before upload; marker will be retried
 ```
 
-with the fields `processor`, `marker`, `trace_id`, `file` (the `.gz` that failed) and `error`. Alert on that exact
+with the fields `processor`, `marker`, `trace_id`, `converter` (e.g. `gzipToZstd`), `file` (the file that failed) and
+`error`. Alert on that exact
 message rather than on every `ERROR`. The pipeline also logs the same error as `Error occurred in pipeline`, which
 matches every kind of failure.
 
@@ -536,7 +545,7 @@ Changes to the configuration file are automatically detected and applied without
 ### What Can Be Reloaded?
 ✅ Pipeline settings (enabled, intervals, batch sizes)  
 ✅ Storage configuration (buckets, paths, credentials)  
-✅ Processor settings (max processors, matchers, `conversion`, each target's `gzipToZstd`)  
+✅ Processor settings (max processors, matchers, `conversion`, each target's `converters`)  
 ✅ Scanner patterns and directories  
 
 ### What Requires Restart?

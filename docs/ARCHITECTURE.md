@@ -184,8 +184,8 @@ scanner:
 - Manages worker pool (N parallel workers)
 - For each marker file:
   - Uses file matchers to find related files
-  - Converts `.gz` files to zstd in a staging directory, if a target asks for it
-    ([Gzip to Zstd Conversion](#gzip-to-zstd-conversion))
+  - Runs the converters a target lists (e.g. gzip to zstd) into a staging directory
+    ([Pre-upload Conversion](#pre-upload-conversion))
   - Uploads found files to storage backends
   - **Deletes marker file and uploaded data files after successful upload**
 - Implements retry logic with exponential backoff
@@ -218,39 +218,83 @@ processor:
 4. Report results
 ```
 
-#### Gzip to Zstd Conversion
+#### Pre-upload Conversion
 
-**Location**: `internal/processor/convert.go`; configuration in
+**Location**: `internal/processor/converter.go` (the `Converter` interface, its registry, and the per-marker
+conversion), `internal/processor/gzip_to_zstd_converter.go` (the first converter); configuration in
 [CONFIGURATION.md](./CONFIGURATION.md#gzip-to-zstd-conversion).
 
-A target with `gzipToZstd: true` receives each matched `.gz` file re-compressed as zstd, stored as `<name>.zstd`.
-The conversion runs in the processor, **before** upload, not inside a storage backend:
+A target that lists converters (`storage.<target>.converters`) receives each file a converter matches in its
+converted form; for `gzipToZstd`, each `.gz` file re-compressed as zstd and stored as `<name>.zstd`. Conversion runs in
+the processor, **before** upload, not inside a storage backend:
 
 1. The processor matches the marker's files, as usual.
-2. If any of its targets (`processor.Target`) sets `GzipToZstd`, its `converter` decompresses each `.gz` file and
-   writes it, zstd-compressed, to a new file in `<conversion.stagingDir>/<processor id>`.
-3. Each target gets a list of `core.UploadCandidate`s: the files as found, or, for a converting target, the converted
-   list. A candidate carries three paths: `Src` (the file to read: the staged copy), `Name` (the path under the scanner
-   directory that the destination is computed from: the original path with `.gz` replaced by `.zstd`) and `Origin`
-   (the scanned `.gz` file). The storage `handler` builds the destination from `Name` and copies `Origin` into
-   `UploadInfo`, so the removal step deletes the original `.gz` file, not the staged copy.
+2. For each target (`processor.Target`), each file is converted by the first of the target's converters whose
+   `Matches(path)` is true. `Convert` writes the result to a new file in
+   `<conversion.stagingDir>/<processor>-<hash>/<converter ID>` and returns a `core.UploadCandidate`. A file no
+   converter matches is uploaded as found.
+3. A candidate carries three paths: `Src` (the file to read: the staged copy), `Name` (the path under the scanner
+   directory that the destination is computed from, e.g. the original path with `.gz` replaced by `.zstd`) and
+   `Origin` (the scanned file; the processor always sets it to the original path). The storage `handler` builds the
+   destination from `Name` and copies `Origin` into `UploadInfo`, so the removal step deletes the original file, not
+   the staged copy.
 4. After every target has finished, the staged files are deleted, whether the uploads succeeded or not.
+
+```go
+type Converter interface {
+    ID() string                // registered ID, as listed in storage.<target>.converters
+    Matches(path string) bool
+    Convert(ctx context.Context, path string) (core.UploadCandidate, error)
+    Close() error
+}
+
+type ConverterFactory func(dir string, cfg *config.ConversionConfig) (Converter, error)
+```
+
+**Adding a converter.** Implement `Converter` in `internal/processor/<name>_converter.go`, register its factory with
+`RegisterConverter("<id>", factory)` in an `init` function, and create staged files with `CreateStagedFile` so stale
+ones are cleaned up. In `internal/config`, add the ID constant to `knownConverters`, its options struct under
+`ConversionConfig` (`conversion.<id>`) with defaults, and their validation in `ValidateConversionConfig`. Document it
+in the converters table in [CONFIGURATION.md](./CONFIGURATION.md#gzip-to-zstd-conversion). The processor, the upload
+path and `Target` don't change. An ID must be a valid directory name (`[A-Za-z0-9][A-Za-z0-9._-]*`), as it names the
+converter's staging subdirectory; `RegisterConverter` panics otherwise, or on a duplicate.
 
 Invariants and decisions:
 
-- **Convert once per marker.** Every converting target shares one staged copy, so adding targets doesn't add CPU.
+- **Convert once per file and converter, per marker.** Results are cached by (converter ID, path) for the marker, so
+  targets that share a converter share one staged copy, and adding targets doesn't add CPU. Each processor creates
+  one instance of each converter its targets list, and only its upload loop calls it, so a converter need not be
+  safe for concurrent use.
 - **Per target, not per pipeline.** One pipeline can keep `.gz` in one bucket and write `.zstd` to another, e.g.
   while consumers migrate.
+- **First match wins; no chaining.** A file gets at most one conversion per target. Chaining (A then B) was left out:
+  no converter needs it, and it raises naming (`.gz` → `.zstd` → ?) and staging-lifecycle questions.
+- **One failure fails the marker for every target.** Every file must reach every target. Failing only the targets
+  that use the converter would upload the marker to some targets and not others, and the removal step would then need
+  per-target state.
 - **A staging directory, not the scanner directory.** The node's stream directory is never written to, and a staged
   file can't be picked up by a file matcher. Validation rejects a `stagingDir` inside `scanner.directory`.
-  Each processor owns its subdirectory, so it can safely delete stale `cheetah-*.zstd` files when it starts. The
-  subdirectory is the sanitized processor id plus 8 hex characters of the raw id's SHA-256 (`stagingSubdir`), so
-  pipelines whose names sanitize alike (`a:b`, `a@b`) don't share one. Two pipelines with the same name still would;
-  pipeline names are not validated yet (#164).
+  Each converter in each processor owns its subdirectory, so the processor can safely delete stale `cheetah-*` files
+  there when it starts. The processor part is the sanitized processor id plus 8 hex characters of the raw id's
+  SHA-256 (`stagingSubdir`), so pipelines whose names sanitize alike (`a:b`, `a@b`) don't share one. Two pipelines
+  with the same name still would; pipeline names are not validated yet (#164).
+- **The original is never treated as staged.** If a converter returns the original path as `Src`, it is not deleted
+  with the staged files; `Origin` is always the original, whatever the converter returns.
+- **Typed options in `internal/config`.** Each converter's options are a typed struct under `ConversionConfig`, so
+  they get defaults, validation at load and hot reload, and documentation like any other key. A generic
+  `map[string]any` was rejected: it would move validation to processor start-up and lose the typed defaults.
 - **Rejected: re-compressing while uploading** (gunzip → zstd → `io.Pipe` → upload). The AWS SDK buffers a
   non-seekable body in 5 MB part buffers, undoing the memory fix that uploads an `*os.File` directly (commit
   `3554a59`, [MEMORY_PROFILING.md](./MEMORY_PROFILING.md)). It would also break the blob backend's
   skip-if-MD5-matches check and its post-upload size and MD5 verification, which need the bytes before upload.
+- **Poison files are surfaced, not skipped.** A corrupt source fails on every retry. The processor logs it at `ERROR`
+  with a stable message (`processor.ConversionFailedMessage`), with the converter and the failing file as their own
+  `converter` and `file` fields, so it can be alerted on
+  ([CONFIGURATION.md](./CONFIGURATION.md#alerting-on-conversion-failures)). Skipping the file was rejected: every file
+  must reach every target.
+
+`gzipToZstd`:
+
 - **Deterministic output.** The encoder runs single-threaded (`zstd.WithEncoderConcurrency(1)`), so the same input
   and level produce the same bytes. A retried marker then matches the object already in the bucket, and the blob
   backend skips the upload. The single-threaded encoder also keeps memory bounded to one encoder per processor.
@@ -260,15 +304,12 @@ Invariants and decisions:
   are already removed.
 - **Integrity.** The gzip trailer's CRC-32 and size are checked while decompressing. A corrupt source fails the whole
   marker, for every target, instead of uploading a truncated `.zstd`. The zstd frame carries its own checksum.
-- **Poison files are surfaced, not skipped.** A corrupt source fails on every retry. The processor logs it at `ERROR`
-  with a stable message (`processor.ConversionFailedMessage`) and the failing file as its own `file` field, so it can
-  be alerted on ([CONFIGURATION.md](./CONFIGURATION.md#alerting-on-conversion-failures)). Skipping the file was
-  rejected: every file must reach every target.
 - **Cancellation.** The source is read through a context-aware reader, so a conversion stops on shutdown or hot
   reload, and the partial staged file is removed.
 
-Known limits: only names ending in `.gz` are converted (case-sensitive); the level applies to every converting target
-in a pipeline; and the staging directory needs room for `maxProcessors` markers' converted files at once.
+Known limits: `gzipToZstd` converts only names ending in `.gz` (case-sensitive); a converter's options apply to every
+target in the pipeline that lists it; and the staging directory needs room for `maxProcessors` markers' converted
+files at once.
 
 ### 4. File Matchers
 
@@ -1065,6 +1106,8 @@ profiling:
 3. Register in storage factory
 4. Update documentation
 ```
+
+**Adding New Converter:** see [Pre-upload Conversion](#pre-upload-conversion).
 
 **Adding New Matcher Type:**
 ```go
