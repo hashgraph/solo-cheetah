@@ -66,7 +66,7 @@ This guide is for developers who want to contribute to or modify Solo Cheetah.
 
 ## Prerequisites
 
-- **Go**: v1.25 or later
+- **Go**: v1.27.5 or later
 - **Task**: Install [Task](https://taskfile.dev/) for automation
 
 ---

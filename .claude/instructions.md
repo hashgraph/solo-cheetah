@@ -7,7 +7,7 @@ as release binaries and a container image (`ghcr.io/hashgraph/solo-cheetah/cheet
 marker files and uploads each marker's related files to one or more storage backends in parallel; Hedera node operators
 run it to ship record and event stream files to cloud storage.
 
-- **Go** (`go.mod`: `go 1.25.0`) with [Task](https://taskfile.dev) (`Taskfile.yaml`) as the build entry point.
+- **Go** (`go.mod`: `go 1.27.5`) with [Task](https://taskfile.dev) (`Taskfile.yaml`) as the build entry point.
 - **spf13/cobra** for the CLI (`cmd/cheetah/commands/`), **spf13/viper** and YAML for configuration, with hot reload
   (`internal/config/probe.go`).
 - **rs/zerolog** behind `pkg/logx` for structured logging, with `lumberjack` for file rotation.
