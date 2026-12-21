@@ -115,6 +115,19 @@ jobs:
         with:
           syft-version: v1.58.0
 
+      # step-security/cosign-installer expands its install-dir with envsubst (gettext-base), which the self-hosted
+      # runner image does not include.
+      - name: Install Cosign Prerequisites
+        run: |
+          if ! command -v envsubst >/dev/null 2>&1; then
+            echo "::group::Updating APT Repository Indices"
+              sudo apt update
+            echo "::endgroup::"
+            echo "::group::Installing gettext-base (envsubst)"
+              sudo apt install -y gettext-base
+            echo "::endgroup::"
+          fi
+
       - name: Install Cosign
         uses: step-security/cosign-installer@7eabe06ab43b288a5a840b4df320caecc0e3d597 # v4.1.4
         with:
