@@ -11,7 +11,7 @@ profiling results that motivated the switch from `NewWriter` + `io.Pipe` to `buc
 
 | Tool | Version | Purpose |
 |------|---------|---------|
-| Go | 1.24+ | Build binaries, `go tool pprof` |
+| Go | 1.27.5+ | Build binaries, `go tool pprof` |
 | Docker | 20+ | Run MinIO |
 | Task | 3.x | Task runner (`brew install go-task`) |
 

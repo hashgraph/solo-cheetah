@@ -54,8 +54,10 @@ task test >"$TMPDIR/test.log" 2>&1; echo "exit $?"; grep -nE '"Action":"fail"|FA
 - `task install:go` — Linux only, uses `sudo` to install Go into `/usr/local/go`. Never run it from an agent
   (denied in `.claude/settings.json`).
 
-The Taskfile's `GO_VERSION` var (used only by `install:go`) matches `go.mod`'s `go` line; bump both together. CI
-installs Go through `actions/setup-go` (`>=1.25.0` for checks, `1.25.0` for releases).
+The Taskfile's `GO_VERSION` var (used only by `install:go`) matches `go.mod`'s `go` line. CI installs that exact
+version through `actions/setup-go` (the `go-version` default in `800-call-code-compiles.yaml`,
+`800-call-unit-test.yaml` and `100-user-deploy-release-artifact.yaml`), so checks and releases build with the same Go.
+Bump all five together.
 
 ## Profiling
 
