@@ -1,4 +1,4 @@
-name: "ZXF: Merge Queue Controller"
+name: "300: [FLOW] Merge Queue"
 on:
   push:
     branches:
@@ -17,13 +17,13 @@ concurrency:
 jobs:
   build:
     name: "Build"
-    uses: ./.github/workflows/zxc-code-compiles.yaml
+    uses: ./.github/workflows/800-call-code-compiles.yaml
     with:
       custom-job-label: "Merge Queue"
 
   unit-tests:
     name: "Unit Tests"
-    uses: ./.github/workflows/zxc-unit-test.yaml
+    uses: ./.github/workflows/800-call-unit-test.yaml
     needs:
       - build
     with:

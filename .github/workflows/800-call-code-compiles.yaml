@@ -1,4 +1,4 @@
-name: "ZXC: Unit Test"
+name: "800: [CALL] Code Compiles"
 on:
   workflow_call:
     inputs:
@@ -11,7 +11,7 @@ on:
         description: "Custom Job Label:"
         type: string
         required: false
-        default: "Unit Test"
+        default: "Code Compiles"
 
 defaults:
   run:
@@ -21,8 +21,8 @@ permissions:
   contents: read
 
 jobs:
-  unit-test:
-    name: "${{ inputs.custom-job-label || 'Unit Test' }}"
+  code-compiles:
+    name: ${{ inputs.custom-job-label || 'Code Compiles' }}
     runs-on: solo-linux-medium
     steps:
       - name: Harden Runner
@@ -44,12 +44,8 @@ jobs:
         with:
           go-version: ${{ inputs.go-version || '>=1.25.0' }}
 
-      - name: Run Unit Tests
-        run: task test:unit
+      - name: Compile Code
+        run: task build
 
-      - name: Unit Test Report
-        if: ${{ always() }}
-        run: |
-          if [[ -f unit-test-report.md ]]; then
-            cat unit-test-report.md >> "${GITHUB_STEP_SUMMARY}"
-          fi
+      - name: Code Style
+        run: task lint:check
