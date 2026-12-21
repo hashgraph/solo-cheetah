@@ -49,6 +49,18 @@
       {
         "cmd": "task sign"
       }
+    ],
+    [
+      "@semantic-release/exec",
+      {
+        "cmd": "task sbom"
+      }
+    ],
+    [
+      "@semantic-release/exec",
+      {
+        "cmd": "task sign:sigstore"
+      }
     ]
   ],
   "branches": [

@@ -60,6 +60,7 @@ This guide is for developers who want to contribute to or modify Solo Cheetah.
   - [Before Submitting a PR](#before-submitting-a-pr)
   - [PR Guidelines](#pr-guidelines)
 - [Release Process](#release-process)
+  - [Verifying a Release](#verifying-a-release)
 - [Related Documentation](#related-documentation)
 - [Getting Help](#getting-help)
 
@@ -658,6 +659,8 @@ Solo Cheetah uses [Task](https://taskfile.dev/) for common development tasks:
 | `task test:e2e:s3`     | Run legacy S3/GCS e2e tests against MinIO (deprecated) |
 | `task lint`            | Run linters                                          |
 | `task build:image`     | Build Docker image                                   |
+| `task sbom`            | Write an SPDX SBOM per binary (needs syft)           |
+| `task sign:sigstore`   | Sigstore-sign binaries and SBOMs (release workflow)  |
 | `task run:image`       | Run Docker container                                 |
 | `task run:minio-local` | Start MinIO for local testing                        |
 | `task setup:minio`     | Create MinIO buckets for e2e tests                   |
@@ -938,10 +941,61 @@ subjects on the branch (`.releaserc`). Don't tag or edit `internal/version/VERSI
    configured to bump the minor while the project is pre-1.0. Other types release nothing.
 2. **Dispatch** `100: [USER] Deploy Release` (`.github/workflows/100-user-deploy-release-artifact.yaml`) on `main` or
    a `release/X.Y` branch, optionally as a dry run. `alpha/*`, `beta/*`, `rc/*` and `ci/*` branches cut prereleases.
-3. semantic-release computes the version, writes `internal/version/VERSION`, runs `task hash` and `task sign`, tags
-   `vX.Y.Z`, and publishes the GitHub release with the signed binaries and hashes (`bin/*`).
-4. The workflow builds the multi-arch image and pushes it to `ghcr.io/hashgraph/solo-cheetah/cheetah`, tagged
-   `<version>`, `<version>-<sha8>` and `<version>-<yyyymmdd>` (the commit date).
+3. semantic-release computes the version, writes `internal/version/VERSION`, runs `task hash` and `task sign` (GPG),
+   `task sbom` (an SPDX SBOM per binary, by syft) and `task sign:sigstore` (keyless cosign bundles for each binary and
+   each SBOM), tags `vX.Y.Z`, and publishes the GitHub release with everything in `bin/`.
+4. The workflow attests the released binaries: SLSA build provenance (`actions/attest-build-provenance`) and each
+   binary's SBOM (`actions/attest-sbom`).
+5. It builds the multi-arch image with BuildKit's SBOM and provenance attestations for each platform, pushes it to
+   `ghcr.io/hashgraph/solo-cheetah/cheetah`, tagged `<version>`, `<version>-<sha8>` and `<version>-<yyyymmdd>` (the
+   commit date), signs the index and every platform manifest by digest with cosign, and pushes a GitHub build
+   provenance attestation for it to GHCR.
+
+Signing is keyless: cosign and the attest actions get a short-lived Sigstore certificate for the workflow's GitHub
+OIDC identity (`id-token: write`), and each signature is recorded in the public Rekor transparency log. There is no
+signing key to store or rotate; the identity checked at verification is the release workflow on this repository.
+The GPG signatures stay for consumers that already check them.
+
+### Verifying a Release
+
+Each release (from the first one cut with this workflow) carries, per binary `cheetah-<os>-<arch>`:
+
+| Asset | What it is |
+|---|---|
+| `cheetah-<os>-<arch>.sha256`, `.asc`, `.sha256.asc` | SHA-256 hash and GPG signatures of the binary and the hash |
+| `cheetah-<os>-<arch>.spdx.json` | SPDX SBOM: every module linked into the binary, with its version |
+| `cheetah-<os>-<arch>.sigstore.json` | Sigstore bundle for the binary (signature, certificate, transparency log entry) |
+| `cheetah-<os>-<arch>.spdx.json.sigstore.json` | Sigstore bundle for the SBOM |
+
+Verify a binary and its SBOM with [cosign](https://docs.sigstore.dev/cosign/system_config/installation/) (works
+offline, from the bundle):
+
+```bash
+ID='^https://github\.com/hashgraph/solo-cheetah/\.github/workflows/100-user-deploy-release-artifact\.yaml@refs/heads/'
+ISSUER='https://token.actions.githubusercontent.com'
+
+cosign verify-blob cheetah-linux-amd64 --bundle cheetah-linux-amd64.sigstore.json \
+  --certificate-identity-regexp "${ID}" --certificate-oidc-issuer "${ISSUER}"
+cosign verify-blob cheetah-linux-amd64.spdx.json --bundle cheetah-linux-amd64.spdx.json.sigstore.json \
+  --certificate-identity-regexp "${ID}" --certificate-oidc-issuer "${ISSUER}"
+```
+
+Or check the GitHub attestations with the [GitHub CLI](https://cli.github.com/):
+
+```bash
+gh attestation verify cheetah-linux-amd64 --repo hashgraph/solo-cheetah                    # build provenance
+gh attestation verify cheetah-linux-amd64 --repo hashgraph/solo-cheetah \
+  --predicate-type https://spdx.dev/Document/v2.3                                          # SBOM
+```
+
+Verify the image, and read its SBOM:
+
+```bash
+IMAGE=ghcr.io/hashgraph/solo-cheetah/cheetah:<version>
+cosign verify "${IMAGE}" --certificate-identity-regexp "${ID}" --certificate-oidc-issuer "${ISSUER}"
+gh attestation verify "oci://${IMAGE}" --repo hashgraph/solo-cheetah
+docker buildx imagetools inspect "${IMAGE}" --format '{{ json (index .SBOM "linux/amd64").SPDX }}'
+```
 
 ---
 
