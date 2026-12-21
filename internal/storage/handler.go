@@ -6,6 +6,7 @@ import (
 	"golang.hedera.com/solo-cheetah/internal/core"
 	"golang.hedera.com/solo-cheetah/pkg/fsx"
 	"golang.hedera.com/solo-cheetah/pkg/logx"
+	"path/filepath"
 	"sync"
 )
 
@@ -110,9 +111,7 @@ func (h *handler) runParallel(ctx context.Context, candidates []core.UploadCandi
 	errChan := make(chan error, len(candidates))
 
 	for _, candidate := range candidates {
-		// The destination comes from the candidate's Name, not Src: a converted file is read from the staging
-		// directory but is stored under its path relative to the scanner directory.
-		bucketDest := core.ComputeDestinationBucketPath(h.rootDir, candidate.Name, h.pathPrefix)
+		bucketDest := h.destination(candidate)
 
 		wg.Add(1)
 		go func(c core.UploadCandidate, dst string) {
@@ -147,4 +146,14 @@ func (h *handler) runParallel(ctx context.Context, candidates []core.UploadCandi
 	}
 
 	return results, nil
+}
+
+// destination returns where a candidate is stored: its Key under the prefix when the processor set one (a target with
+// a key layout), otherwise the path computed from its Name. Name, not Src, because a converted file is read from the
+// staging directory but is stored under its path relative to the scanner directory.
+func (h *handler) destination(c core.UploadCandidate) string {
+	if c.Key != "" {
+		return filepath.Clean(filepath.Join(h.pathPrefix, c.Key))
+	}
+	return core.ComputeDestinationBucketPath(h.rootDir, c.Name, h.pathPrefix)
 }

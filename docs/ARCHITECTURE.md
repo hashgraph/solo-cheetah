@@ -186,6 +186,7 @@ scanner:
   - Uses file matchers to find related files
   - Runs the converters a target lists (e.g. gzip to zstd) into a staging directory
     ([Pre-upload Conversion](#pre-upload-conversion))
+  - Names each file by the target's key layout, if it has one ([Object Key Layouts](#object-key-layouts))
   - Uploads found files to storage backends
   - **Deletes marker file and uploaded data files after successful upload**
 - Implements retry logic with exponential backoff
@@ -311,6 +312,41 @@ Invariants and decisions:
 Known limits: `gzipToZstd` converts only names ending in `.gz` (case-sensitive); a converter's options apply to every
 target in the pipeline that lists it; and the staging directory needs room for `maxProcessors` markers' converted
 files at once.
+
+#### Object Key Layouts
+
+**Location**: `internal/processor/key_layout.go` (the `KeyLayout` interface and the `hieroBlockStream` layout);
+configuration in [CONFIGURATION.md](./CONFIGURATION.md#hiero-block-streams).
+
+By default a file is stored under its path relative to the scanner directory
+(`core.ComputeDestinationBucketPath`). A target with a key layout (`storage.<target>.keyLayout`, on `blob` and
+`localDir`) names its objects by a fixed scheme instead. The only layout, `hieroBlockStream`, stores each block file
+where the Hiero mirror node's importer reads it: `<prefix>/block/<split name>` or
+`<prefix>/consensus-node/<nodeId>/<split name>`, the split name being the block number zero-padded to 19 digits with a
+`/` after every 4 digits (`0000/0000/0000/0000/123.blk.zstd`), as the mirror's `StreamType.toBucketFilename` does.
+
+1. After conversion, `candidatesForTargets` asks each target's layout for the key of each candidate, from the
+   candidate's `Name` (the original path with the converter's extension), and sets it on that target's copy of the
+   candidate (`UploadCandidate.Key`). Targets sharing a conversion can store it under different keys.
+2. The shared storage `handler` stores a candidate with a `Key` at `<prefix>/<Key>`, and any other at the path
+   computed from its `Name`.
+
+Decisions:
+
+- **In the processor, not in a backend.** The key is computed before any upload starts, so a file the layout can't
+  name fails the whole marker, for every target, exactly like a conversion failure, and is logged once as
+  `Key layout failed, marker not uploaded`. Nothing is ever stored at a wrong or partial key, and the files stay for a
+  person to look at.
+- **Strict parsing.** Only `^[0-9]+\.blk\.zstd$` with a value that fits a signed 64-bit integer is accepted, any
+  padding width: the node writes 36 digits, the mirror reads 19. Everything else, including the `.mf` marker and
+  `.pnd`/`.open` files, is rejected rather than guessed at.
+- **Requires `gzipToZstd`.** The layout applies after conversion and accepts only `.blk.zstd`, because the mirror
+  never reads `.blk.gz`; validation refuses a target with the layout but without the converter, so the mismatch is
+  caught at load, not on the first block.
+- **The network folder is the prefix.** The mirror's network folder (and its `-yyyyMMddHHmm` reset suffix) is the
+  target's existing `prefix`, so the layout needs no network setting of its own.
+- **Not on the deprecated `s3`/`gcs` targets**, which are fixed but not extended (`blob` serves S3 and S3-compatible
+  stores).
 
 ### 4. File Matchers
 
@@ -1109,6 +1145,10 @@ profiling:
 ```
 
 **Adding New Converter:** see [Pre-upload Conversion](#pre-upload-conversion).
+
+**Adding New Key Layout:** implement `processor.KeyLayout` in `internal/processor/`, add its options struct to
+`config.KeyLayoutConfig` and its validation to `ValidateKeyLayoutConfig`, build it in `newKeyLayout`, and document it
+([Object Key Layouts](#object-key-layouts)).
 
 **Adding New Matcher Type:**
 ```go

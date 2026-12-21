@@ -122,6 +122,10 @@ type UploadCandidate struct {
 	Name string
 	// Origin is the scanned file this candidate stands for; it is removed once every storage has uploaded it.
 	Origin string
+	// Key, when set, is the destination relative to the storage's prefix, and replaces the path computed from Name.
+	// The processor sets it for a target with a key layout (e.g. the Hiero block stream layout), so each target can
+	// store the same file under its own key.
+	Key string
 }
 
 // NewUploadCandidate returns the candidate for a file uploaded as found: Src, Name and Origin are all path.

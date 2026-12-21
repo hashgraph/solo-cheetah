@@ -27,13 +27,17 @@ const DefaultMarkerFileCheckInterval = time.Millisecond * 100
 const DefaultMarkerFileCheckMaxAttempts = 3
 const DefaultMarkerFileCheckMinSize = 0 // default minimum size for marker files to be considered ready
 
-// Target is a storage backend a processor uploads to, with the converters it wants applied first.
+// Target is a storage backend a processor uploads to, with the converters it wants applied first and the key layout
+// it names its objects by.
 type Target struct {
 	// Storage is the backend to upload to.
 	Storage core.Storage
 	// Converters lists the IDs of registered converters (RegisterConverter) applied to this target's files. Each file
 	// is converted by the first one that matches it, and uploaded as found if none does. Empty: no conversion.
 	Converters []string
+	// KeyLayout, when set, names this target's objects by a layout (e.g. the Hiero block stream layout) instead of by
+	// their path under the scanner directory. It applies to the files after conversion. Nil: no layout.
+	KeyLayout *config.KeyLayoutConfig
 }
 
 type processor struct {
@@ -44,6 +48,7 @@ type processor struct {
 	backoffDelay       time.Duration        // delay before processing the next marker file after an error
 	markerCheckConfig  markerCheckConfig    // configuration for marker file checks
 	converters         map[string]Converter // by ID; one per converter any target lists, shared by those targets
+	keyLayouts         []KeyLayout          // one per target, in the order of targets; nil for a target without one
 }
 
 // markerCheckConfig holds the configuration for checking marker files before processing them.
@@ -261,11 +266,18 @@ func (p *processor) upload(ctx context.Context, markers <-chan core.ScannerResul
 					Str("candidates", fmt.Sprintf("%v", candidates)).
 					Msg("Processor processing marker file")
 
-				// Convert before any upload starts, once per file and converter, for the targets that want it.
+				// Convert before any upload starts, once per file and converter, for the targets that want it, and name
+				// each file by its target's key layout.
 				perTarget, staged, err := p.candidatesForTargets(ctx, candidates)
 				if err != nil {
-					pr.Error = fmt.Errorf("failed to convert files for marker %s: %w", marker.Path, err)
-					p.logConversionFailure(marker, err)
+					var layoutErr *keyLayoutError
+					if errors.As(err, &layoutErr) {
+						pr.Error = fmt.Errorf("failed to compute object keys for marker %s: %w", marker.Path, err)
+						p.logKeyLayoutFailure(marker, layoutErr)
+					} else {
+						pr.Error = fmt.Errorf("failed to convert files for marker %s: %w", marker.Path, err)
+						p.logConversionFailure(marker, err)
+					}
 				} else {
 					p.uploadToTargets(ctx, marker, perTarget, &pr)
 				}
@@ -429,6 +441,19 @@ func (p *processor) logConversionFailure(marker core.ScannerResult, err error) {
 		event = event.Str("converter", convErr.Converter).Str("file", convErr.Src)
 	}
 	event.Msg(ConversionFailedMessage)
+}
+
+// logKeyLayoutFailure logs, at ERROR with the KeyLayoutFailedMessage message, a file its target's key layout rejected,
+// with the layout and the file as their own fields. Set an alert on it (see KeyLayoutFailedMessage).
+func (p *processor) logKeyLayoutFailure(marker core.ScannerResult, err *keyLayoutError) {
+	logx.As().Error().
+		Str("processor", p.Info()).
+		Str("marker", marker.Path).
+		Str("trace_id", marker.TraceId).
+		Str("key_layout", err.Layout).
+		Str("file", err.File).
+		Err(err).
+		Msg(KeyLayoutFailedMessage)
 }
 
 // uploadToTargets uploads a marker's files to every target in parallel, waits for all of them, and records each
@@ -643,6 +668,15 @@ func sanitizeDirName(id string) string {
 
 func newProcessor(id string, targets []Target, fileMatchersConfigs []config.FileMatcherConfig,
 	flushDelay time.Duration, backoffDelay time.Duration, mc markerCheckConfig) (*processor, error) {
+	keyLayouts := make([]KeyLayout, len(targets))
+	for i, target := range targets {
+		layout, err := newKeyLayout(target.KeyLayout)
+		if err != nil {
+			return nil, fmt.Errorf("target %d: %w", i, err)
+		}
+		keyLayouts[i] = layout
+	}
+
 	return &processor{
 		id:                 id,
 		targets:            targets,
@@ -650,5 +684,6 @@ func newProcessor(id string, targets []Target, fileMatchersConfigs []config.File
 		flushDelay:         flushDelay,
 		backoffDelay:       backoffDelay,
 		markerCheckConfig:  mc,
+		keyLayouts:         keyLayouts,
 	}, nil
 }

@@ -54,6 +54,7 @@ request that adds, moves or removes a package or top-level directory.
 - Unit tests sit beside the code (`*_test.go`).
 - `test/e2e/storage/` — `blob_test.go` and `s3_test.go`, run against MinIO by `task test:e2e`.
 - `test/config/.cheetah/` — example configs: `cheetah-local.yaml` (local + MinIO), `cheetah-container.yaml` (Docker),
-  `cheetah-test.yaml`, `s03.yaml`. Keep them valid when the config schema changes.
+  `cheetah-block-streams.yaml` (Hiero block streams to MinIO at the mirror node's keys), `cheetah-test.yaml`,
+  `s03.yaml`. Keep them valid when the config schema changes.
 - `test/scripts/` — `gen.sh` / `clean.sh` (load generation), `cheetah-local.sh`, `load.sh`,
   `setup-docker-proxy.sh`.
