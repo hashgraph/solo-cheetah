@@ -11,35 +11,56 @@ This guide is for developers who want to contribute to or modify Solo Cheetah.
   - [Prerequisites](#prerequisites-1)
   - [Setup Overview](#setup-overview)
   - [Step-by-Step Setup](#step-by-step-setup)
-  - [Verification](#verification)
-  - [Stopping Services](#stopping-services)
-  - [Cleanup](#cleanup)
-  - [Reset to Clean State](#reset-to-clean-state)
+  - [Verify Everything is Working](#verify-everything-is-working)
+  - [Stopping the System](#stopping-the-system)
+  - [Cleaning Up](#cleaning-up)
+- [Testing Config Hot Reload](#testing-config-hot-reload)
+  - [Prerequisites](#prerequisites-2)
+  - [Step-by-Step Hot Reload Test](#step-by-step-hot-reload-test)
 - [Testing](#testing)
-  - [Running Specific Tests](#running-specific-tests)
-  - [Unit Tests](#unit-tests)
-  - [Integration Tests](#integration-tests)
-  - [End-to-End Tests](#end-to-end-tests)
-  - [Test Coverage](#test-coverage)
-- [Code Quality](#code-quality)
-  - [Linting](#linting)
-  - [Formatting](#formatting)
-- [Profiling and Debugging](#profiling-and-debugging)
-  - [CPU Profiling](#cpu-profiling)
-  - [Memory Profiling](#memory-profiling)
-  - [Goroutine Profiling](#goroutine-profiling)
-  - [Live Profiling](#live-profiling)
+  - [Run Unit Tests](#run-unit-tests)
+  - [Run End-to-End Tests](#run-end-to-end-tests)
+  - [Run Specific Tests](#run-specific-tests)
+  - [Run Tests with Coverage](#run-tests-with-coverage)
+- [Linting](#linting)
+- [Profiling](#profiling)
+  - [Configuration](#configuration)
+  - [Accessing Profiling Data](#accessing-profiling-data)
+  - [Heap Profile](#heap-profile)
+  - [Goroutine Profile](#goroutine-profile)
+  - [CPU and Memory Snapshot](#cpu-and-memory-snapshot)
 - [Docker Development](#docker-development)
-  - [Building Docker Image](#building-docker-image)
-  - [Running in Docker](#running-in-docker)
-  - [Docker Compose](#docker-compose)
+  - [Build Docker Image](#build-docker-image)
+  - [Run Docker Container](#run-docker-container)
+  - [Load into Local Kubernetes Cluster](#load-into-local-kubernetes-cluster)
+- [Using a Local Docker Registry Proxy](#using-a-local-docker-registry-proxy)
+  - [Start the Proxy Server](#start-the-proxy-server)
+  - [Configure Your Kind Cluster](#configure-your-kind-cluster)
+- [Taskfile Commands](#taskfile-commands)
+  - [Common Task Patterns](#common-task-patterns)
 - [Project Structure](#project-structure)
+- [Code Style and Guidelines](#code-style-and-guidelines)
+  - [Go Best Practices](#go-best-practices)
+  - [Logging](#logging)
+  - [Commit Messages](#commit-messages)
+- [Debugging](#debugging)
+  - [Enable Debug Logging](#enable-debug-logging)
+  - [Trace the Pipeline Lifecycle](#trace-the-pipeline-lifecycle)
+  - [Use Delve Debugger](#use-delve-debugger)
+  - [Common Debugging Commands](#common-debugging-commands)
+- [Troubleshooting Development Issues](#troubleshooting-development-issues)
+  - [Build Failures](#build-failures)
+  - [Test Failures](#test-failures)
+  - [Docker Issues](#docker-issues)
+- [Performance Optimization Tips](#performance-optimization-tips)
+  - [For Development](#for-development)
+  - [For Testing](#for-testing)
 - [Contributing](#contributing)
-  - [Code Review Process](#code-review-process)
-  - [Commit Message Guidelines](#commit-message-guidelines)
-  - [Pull Request Guidelines](#pull-request-guidelines)
+  - [Before Submitting a PR](#before-submitting-a-pr)
+  - [PR Guidelines](#pr-guidelines)
 - [Release Process](#release-process)
 - [Related Documentation](#related-documentation)
+- [Getting Help](#getting-help)
 
 ---
 
@@ -674,10 +695,46 @@ solo-cheetah/
 ### Go Best Practices
 
 - Follow standard Go conventions
-- Use `gofmt` for formatting
-- Run `golangci-lint` before committing
+- Use `gofmt` for formatting (`task lint:check` fails CI otherwise)
+- Run `go vet ./...` before committing
+- Wrap errors with context: `fmt.Errorf("open marker %s: %w", path, err)`
+- Honor context cancellation in every goroutine and blocking call; hot reload and graceful shutdown depend on it
 - Write tests for new features
 - Document exported functions
+
+### Logging
+
+Log through `pkg/logx` (`pkg/logx/logger.go`), a wrapper around `rs/zerolog` with console and file output (file
+rotation by `lumberjack`):
+
+```go
+logx.As().Info().
+    Str("pipeline", pipelineName).
+    Msg("Pipeline started")
+```
+
+- `Initialize(cfg LoggingConfig) error` configures the global logger under a write lock (`sync.RWMutex`); `As()`
+  takes a read lock and returns a shallow copy of the logger (about 100 bytes). The copies share the writer, hooks and
+  context, so they all write to the same destination, and any number of goroutines may call `As()` concurrently.
+- In a loop or hot path (more than ~1000 calls/sec), take `logger := logx.As()` once and reuse it. Elsewhere (startup,
+  shutdown, error paths) call `logx.As()` directly; the copy costs nanoseconds against milliseconds of log I/O.
+- Never log credentials, signed URLs, or a `BLOB_URL` with secrets in its query string.
+
+In tests, initialize the logger once in `TestMain`. A test that reconfigures it (for example, to log to a file) must
+not run in parallel with others; calling `t.Setenv` marks it so:
+
+```go
+func TestMain(m *testing.M) {
+    _ = logx.Initialize(logx.LoggingConfig{Level: "debug", ConsoleLogging: false})
+    os.Exit(m.Run())
+}
+
+func TestWithFileLogging(t *testing.T) {
+    t.Setenv("FORCE_SEQUENTIAL", "true") // t.Setenv forbids t.Parallel
+    _ = logx.Initialize(logx.LoggingConfig{Level: "info", FileLogging: true, Directory: t.TempDir(), Filename: "test.log"})
+    // ...
+}
+```
 
 ### Commit Messages
 
@@ -723,7 +780,28 @@ log:
   level: debug
   fileLogging: true
   directory: ./logs
+  fileName: cheetah.log
 ```
+
+The console shows readable text. The log file has one JSON object per line, with `level`, `pid`, `time`, `message` and
+the event's own fields at the top level, so it can be filtered with `jq` or shipped to a log system as is:
+
+```bash
+jq -c 'select(.level == "error") | {time, message, error}' ./logs/cheetah.log
+```
+
+### Trace the Pipeline Lifecycle
+
+The upload controller (`cmd/cheetah/commands/upload.go`) logs each lifecycle step; search for these messages:
+
+- `Starting pipeline` and `Pipeline started`, per pipeline; `Uploader pipelines started successfully` once all are up
+- `Configuration change detected, applying changes...`, then
+  `Reloaded configuration change, attempting to restart pipelines with new config` and
+  `Uploader pipelines restarted successfully` on a hot reload
+- `Uploader pipelines paused; waiting for configuration changes...` when no pipeline could start
+- `Received exit signal, stopping pipelines...` and
+  `All pipelines stopped, upload controller shutdown complete` on shutdown
+- `Error occurred in pipeline` and `Stopping all pipelines because of error`
 
 ### Use Delve Debugger
 
@@ -803,7 +881,7 @@ newgrp docker
 
 ### For Testing
 
-- Use test data in `test/data/`
+- Generate stream files with `task run:gen-record-streams` / `run:gen-events-streams`
 - Mock S3 with MinIO
 - Use short scan intervals (100ms-1s)
 
@@ -814,10 +892,13 @@ newgrp docker
 ### Before Submitting a PR
 
 1. ✅ Run tests: `task test`
-2. ✅ Run linters: `task lint`
-3. ✅ Update documentation
+2. ✅ Check formatting: `task lint:check` (or `task lint` to fix it), and `go vet ./...`
+3. ✅ Update documentation and the example configs in `test/config/.cheetah/`
 4. ✅ Add tests for new features
-5. ✅ Update CHANGELOG.md (if exists)
+5. ✅ No hardcoded credentials; errors wrapped with context; context cancellation respected
+6. ✅ Logging through `logx`, with the logger stored once in hot paths, and test loggers set up in `TestMain`
+7. ✅ Config keys in camelCase; scanner patterns are extensions (`.rcd_sig`), not globs
+8. ✅ Commits GPG-signed and DCO signed off (`git commit -S -s`)
 
 ### PR Guidelines
 
@@ -825,6 +906,24 @@ newgrp docker
 - Include tests and documentation
 - Reference related issues
 - Ensure CI passes
+- Use a Conventional Commits PR title (`feat(storage): ...`): PRs are squash-merged and the title becomes the
+  commit subject that drives the release
+
+---
+
+## Release Process
+
+Releases are cut by [semantic-release](https://semantic-release.gitbook.io) from the squashed Conventional Commits
+subjects on the branch (`.releaserc`). Don't tag or edit `internal/version/VERSION` by hand.
+
+1. **Merge** the PRs. `feat:` bumps the minor version, `fix:` and `perf:` the patch; a breaking change (`feat!:`) is
+   configured to bump the minor while the project is pre-1.0. Other types release nothing.
+2. **Dispatch** `100: [USER] Deploy Release` (`.github/workflows/100-user-deploy-release-artifact.yaml`) on `main` or
+   a `release/X.Y` branch, optionally as a dry run. `alpha/*`, `beta/*`, `rc/*` and `ci/*` branches cut prereleases.
+3. semantic-release computes the version, writes `internal/version/VERSION`, runs `task hash` and `task sign`, tags
+   `vX.Y.Z`, and publishes the GitHub release with the signed binaries and hashes (`bin/*`).
+4. The workflow builds the multi-arch image and pushes it to `ghcr.io/hashgraph/solo-cheetah/cheetah`, tagged
+   `<version>`, `<version>-<sha8>` and `<version>-<yyyymmdd>` (the commit date).
 
 ---
 
@@ -834,12 +933,13 @@ newgrp docker
 - [Configuration](./CONFIGURATION.md) - Configuration reference
 - [Command Line Options](./COMMAND_LINE_OPTIONS.md) - CLI flags
 - [Architecture](./ARCHITECTURE.md) - System architecture
+- [Memory Profiling](./MEMORY_PROFILING.md) - Memory measurements
+- [Workflow Naming Standards](../.github/workflows/docs/naming-standards.md) and [Workflow Manifest](../.github/workflows/docs/workflow-manifest.md)
 
 ---
 
 ## Getting Help
 
-- 📖 **[Documentation](./README.md)** - Full documentation index
+- 📖 **[Documentation](./)** - All guides
 - 🐛 **[Issues](https://github.com/hashgraph/solo-cheetah/issues)** - Report bugs
-- 💬 **[Discussions](https://github.com/hashgraph/solo-cheetah/discussions)** - Ask questions
 

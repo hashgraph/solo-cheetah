@@ -634,7 +634,7 @@ func (uc *uploadController) prepareProcessors(ctx context.Context, pc config.Pip
 	// initialize processors
 	var processors []core.Processor
 	for i := 0; i < pc.Processor.MaxProcessors; i++ {
-		var storages []core.Storage
+		var targets []processor.Target
 
 		if pc.Processor.Storage.LocalDir.Enabled {
 			localDir, err := storage.NewLocalDir(fmt.Sprintf("dir-%d-%s", i, pc.Name),
@@ -648,7 +648,7 @@ func (uc *uploadController) prepareProcessors(ctx context.Context, pc config.Pip
 				return nil, fmt.Errorf("failed to initialize LocalDir storage: %w", err)
 			}
 
-			storages = append(storages, localDir)
+			targets = append(targets, processor.Target{Storage: localDir, Converters: pc.Processor.Storage.LocalDir.Converters})
 		}
 
 		if pc.Processor.Storage.S3.Enabled {
@@ -663,7 +663,7 @@ func (uc *uploadController) prepareProcessors(ctx context.Context, pc config.Pip
 				return nil, fmt.Errorf("failed to initialize S3 storage: %w", err)
 			}
 
-			storages = append(storages, s3)
+			targets = append(targets, processor.Target{Storage: s3, Converters: pc.Processor.Storage.S3.Converters})
 		}
 
 		if pc.Processor.Storage.GCS.Enabled {
@@ -678,7 +678,7 @@ func (uc *uploadController) prepareProcessors(ctx context.Context, pc config.Pip
 				return nil, fmt.Errorf("failed to initialize GCS storage: %w", err)
 			}
 
-			storages = append(storages, gcs)
+			targets = append(targets, processor.Target{Storage: gcs, Converters: pc.Processor.Storage.GCS.Converters})
 		}
 
 		if pc.Processor.Storage.Blob.Enabled {
@@ -693,17 +693,17 @@ func (uc *uploadController) prepareProcessors(ctx context.Context, pc config.Pip
 				return nil, fmt.Errorf("failed to initialize Blob storage: %w", err)
 			}
 
-			storages = append(storages, b)
+			targets = append(targets, processor.Target{Storage: b, Converters: pc.Processor.Storage.Blob.Converters})
 		}
 
-		if len(storages) == 0 {
+		if len(targets) == 0 {
 			logx.As().Warn().
 				Str("pipeline", pc.Name).
 				Int("processor", i).
 				Msg("No storage backends enabled for processor — uploads will have no destinations")
 		}
 
-		p, err := processor.NewProcessor(fmt.Sprintf("processor-%d-%s", i, pc.Name), storages, pc.Processor)
+		p, err := processor.NewProcessor(fmt.Sprintf("processor-%d-%s", i, pc.Name), targets, pc.Processor)
 		if err != nil {
 			return nil, fmt.Errorf("failed to create processor: %w", err)
 		}

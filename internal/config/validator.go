@@ -3,6 +3,8 @@ package config
 import (
 	"fmt"
 	"net/url"
+	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/pkg/errors"
@@ -106,6 +108,87 @@ func ValidatePipelineName(name string) error {
 	return nil
 }
 
+// validZstdLevels are the zstd encoder levels accepted by conversion.gzipToZstd.level.
+var validZstdLevels = map[string]bool{
+	"fastest": true,
+	"default": true,
+	"better":  true,
+	"best":    true,
+}
+
+// ValidateConversionConfig validates a pipeline's converter lists and conversion settings. Every target's
+// converters list is checked, even on a disabled target, so enabling the target later can't introduce an error. The
+// conversion block is checked only when an enabled target lists a converter, and a converter's options only when an
+// enabled target lists that converter, so an unused or defaulted block never fails a config. Errors name the key under
+// "processor.".
+//
+// The staging directory must be outside the scanner directory: converted files written inside it could be matched by
+// the file matchers and uploaded or removed as if they were stream files.
+func ValidateConversionConfig(pipeline *PipelineConfig) error {
+	if pipeline == nil || pipeline.Processor == nil {
+		return nil
+	}
+	storage := pipeline.Processor.Storage
+
+	for _, t := range storage.targets() {
+		if err := validateConverterList(t.converters); err != nil {
+			return fmt.Errorf("storage.%s.%w", t.key, err)
+		}
+	}
+
+	if !storage.AnyConverterEnabled() {
+		return nil
+	}
+
+	conv := pipeline.Processor.Conversion
+	if conv == nil {
+		return errors.New("conversion: missing configuration")
+	}
+
+	if conv.StagingDir == "" {
+		return errors.New("conversion.stagingDir: must not be empty")
+	}
+
+	if pipeline.Scanner != nil && pipeline.Scanner.Directory != "" {
+		inside, err := isWithin(pipeline.Scanner.Directory, conv.StagingDir)
+		if err != nil {
+			return fmt.Errorf("conversion.stagingDir: %w", err)
+		}
+		if inside {
+			return fmt.Errorf("conversion.stagingDir: %q must be outside the scanner directory %q",
+				conv.StagingDir, pipeline.Scanner.Directory)
+		}
+	}
+
+	if storage.ConverterEnabled(ConverterGzipToZstd) {
+		if conv.GzipToZstd == nil {
+			return errors.New("conversion.gzipToZstd: missing configuration")
+		}
+		if !validZstdLevels[strings.ToLower(conv.GzipToZstd.Level)] {
+			return fmt.Errorf("conversion.gzipToZstd.level: invalid level %q; must be one of fastest, default, better, best",
+				conv.GzipToZstd.Level)
+		}
+	}
+
+	return nil
+}
+
+// validateConverterList checks that a target's converters list names known converters, each at most once.
+func validateConverterList(ids []string) error {
+	seen := make(map[string]bool, len(ids))
+	for i, id := range ids {
+		if !slices.Contains(knownConverters, id) {
+			return fmt.Errorf("converters[%d]: unknown converter %q; must be one of %s",
+				i, id, strings.Join(knownConverters, ", "))
+		}
+		if seen[id] {
+			return fmt.Errorf("converters[%d]: converter %q is listed more than once", i, id)
+		}
+		seen[id] = true
+	}
+	return nil
+}
+
 // ValidatePipelineNames checks every pipeline name with ValidatePipelineName and checks that names
 // are unique (case-sensitive). Enabled and disabled pipelines are checked alike, so enabling a
 // pipeline later cannot introduce a collision.
@@ -137,4 +220,22 @@ func isPipelineNameChar(c byte) bool {
 // isASCIIAlphanumeric reports whether c is an ASCII letter or digit.
 func isASCIIAlphanumeric(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+}
+
+// isWithin reports whether path is dir or a descendant of it, comparing absolute, cleaned paths.
+func isWithin(dir, path string) (bool, error) {
+	absDir, err := filepath.Abs(dir)
+	if err != nil {
+		return false, fmt.Errorf("resolve %q: %w", dir, err)
+	}
+	absPath, err := filepath.Abs(path)
+	if err != nil {
+		return false, fmt.Errorf("resolve %q: %w", path, err)
+	}
+
+	rel, err := filepath.Rel(absDir, absPath)
+	if err != nil {
+		return false, nil // no relative path (e.g. different volumes on Windows): not within
+	}
+	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))), nil
 }
