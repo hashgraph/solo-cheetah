@@ -948,7 +948,7 @@ subjects on the branch (`.releaserc`). Don't tag or edit `internal/version/VERSI
    `task sbom` (an SPDX SBOM per binary, by syft) and `task sign:sigstore` (keyless cosign bundles for each binary and
    each SBOM), tags `vX.Y.Z`, and publishes the GitHub release with everything in `bin/`.
 4. The workflow attests the released binaries: SLSA build provenance (`actions/attest-build-provenance`) and each
-   binary's SBOM (`actions/attest-sbom`).
+   binary's SBOM (`actions/attest` with `sbom-path`).
 5. It builds the multi-arch image with BuildKit's SBOM and provenance attestations for each platform, pushes it to
    `ghcr.io/hashgraph/solo-cheetah/cheetah`, tagged `<version>`, `<version>-<sha8>` and `<version>-<yyyymmdd>` (the
    commit date), signs the index and every platform manifest by digest with cosign, and pushes a GitHub build

@@ -27,6 +27,9 @@ permissions:
   # Keyless Sigstore signing (cosign) and GitHub artifact attestations both need the workflow's OIDC token.
   id-token: write
   attestations: write
+  # actions/attest with push-to-registry also records the image in the organization's Linked Artifacts (an artifact
+  # metadata storage record).
+  artifact-metadata: write
 
 jobs:
   create-github-release:
@@ -172,28 +175,28 @@ jobs:
 
       - name: Attest SBOM (linux/amd64)
         if: ${{ steps.released.outputs.binaries == 'true' }}
-        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: bin/cheetah-linux-amd64
           sbom-path: bin/cheetah-linux-amd64.spdx.json
 
       - name: Attest SBOM (linux/arm64)
         if: ${{ steps.released.outputs.binaries == 'true' }}
-        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: bin/cheetah-linux-arm64
           sbom-path: bin/cheetah-linux-arm64.spdx.json
 
       - name: Attest SBOM (darwin/amd64)
         if: ${{ steps.released.outputs.binaries == 'true' }}
-        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: bin/cheetah-darwin-amd64
           sbom-path: bin/cheetah-darwin-amd64.spdx.json
 
       - name: Attest SBOM (darwin/arm64)
         if: ${{ steps.released.outputs.binaries == 'true' }}
-        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: bin/cheetah-darwin-arm64
           sbom-path: bin/cheetah-darwin-arm64.spdx.json

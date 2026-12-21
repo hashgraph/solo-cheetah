@@ -35,11 +35,11 @@ paths:
   `custom-job-label` blocks every PR until the ruleset is updated.
 - **Releases.** `100-user-deploy-release-artifact.yaml` runs semantic-release (`.releaserc`), which writes
   `internal/version/VERSION` and runs `task hash`, `task sign` (GPG), `task sbom` (syft) and `task sign:sigstore`
-  (keyless cosign); the workflow then attests the binaries (`actions/attest-build-provenance`, `actions/attest-sbom`),
-  builds and pushes the image with BuildKit SBOM and provenance, signs it by digest with cosign, and attests it. It
-  needs `id-token: write` and `attestations: write` for the keyless signing. Secrets:
-  `GH_ACCESS_TOKEN`, `GPG_KEY_CONTENTS`, `GPG_KEY_PASSPHRASE`. The agent never dispatches it (`gh workflow run` is
-  denied).
+  (keyless cosign); the workflow then attests the binaries (`actions/attest-build-provenance`, and `actions/attest`
+  with `sbom-path`), builds and pushes the image with BuildKit SBOM and provenance, signs it by digest with cosign, and
+  attests it. It needs `id-token: write` and `attestations: write` for the keyless signing, and
+  `artifact-metadata: write` for the image's Linked Artifacts storage record. Secrets: `GH_ACCESS_TOKEN`,
+  `GPG_KEY_CONTENTS`, `GPG_KEY_PASSPHRASE`. The agent never dispatches it (`gh workflow run` is denied).
 - **No CodeQL.** Static analysis comes from the Wiz scanners (SAST, IaC, secrets, vulnerabilities) that run on every
   pull request.
 - **CODEOWNERS.** `/.github/` needs `@hashgraph/release-engineering` and `@hashgraph/release-engineering-managers`;
