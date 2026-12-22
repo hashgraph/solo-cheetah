@@ -3,7 +3,7 @@ module golang.hedera.com/solo-cheetah
 go 1.27.5
 
 require (
-	github.com/gobwas/glob v0.2.3
+	github.com/gobwas/glob v1.1.0
 	github.com/google/uuid v1.6.0
 	github.com/klauspost/compress v1.20.2
 	github.com/minio/minio-go/v7 v7.2.1
